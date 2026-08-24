@@ -43,7 +43,8 @@ def build_graph(studio: Studio, *, checkpointer: Any | None = None):
     graph.add_edge("ingest", "plan")
     graph.add_edge("plan", "refine")
     graph.add_edge("refine", "cast")
-    graph.add_edge("cast", "gate_story")
+    graph.add_edge("cast", "cast_visual")
+    graph.add_edge("cast_visual", "gate_story")
 
     graph.add_conditional_edges("gate_story", _after_story, ["speech", END])
     graph.add_conditional_edges("speech", _fan_out_scenes, ["render_scene", "collect"])

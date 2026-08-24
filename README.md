@@ -39,6 +39,8 @@ the run instead.
 | `agents/librarian.py` | Segments a source text into scenes at real boundaries |
 | `agents/coverage.py` | Baseline cast, quote attribution, default shot coverage |
 | `agents/refine.py` | Lore Keeper, Screenwriter, Director — local-model passes |
+| `agents/casting.py` | Visual casting: turnaround sheets and the reference face |
+| `providers/comfy.py` | Local image generation through ComfyUI |
 | `providers/ollama.py` | Local model over Ollama; no paid API anywhere |
 | `editor.py` | ffmpeg mux: normalised shots, real transitions, subtitles |
 | `run/state.py` | Graph state, budget ledger, gate reports |
@@ -100,6 +102,38 @@ Three things cost real debugging time and are easy to hit again:
 3. **Do not demand a type the prose does not use.** `age: int` made the model
    answer `null` to "He was seventy-one" *and then abandon the rest of the
    sheet*. It is a string now, parsed on our side.
+
+## Visual casting
+
+Casting runs once per character, before a single shot is rendered, and produces
+the two artifacts every later generation is conditioned on and judged against:
+
+1. Generate a handful of portraits from the character card.
+2. Keep the **medoid** — the candidate most similar to all the others. That is
+   the face this prompt most typically produces, so it is the one the model will
+   be most willing to produce again. No human and no second model needed.
+3. Build a turnaround sheet from it: angles and expressions under flat light,
+   each image conditioned on the chosen face.
+4. Discard any view that disagrees with the rest of the sheet — one bad take
+   should not disqualify a face — and average what is left into the reference
+   embedding.
+5. If the sheet still does not agree with itself, refuse to lock and say so.
+
+The gate then scores every keyframe against that reference, so the same
+embedding both conditions the sampler and judges the result.
+
+## Local image generation
+
+```
+bookreel doctor                     # what is installed, and what each gap costs
+bookreel run runs/x --image-backend comfy
+```
+
+`providers/comfy.py` drives a local ComfyUI over HTTP. The workflow it builds
+uses **core ComfyUI nodes only** — no custom node packs — so it runs against a
+stock install. Without ComfyUI the run still completes on the placeholder
+renderer: the pictures are worse, and every timing, gate and transition is
+identical.
 
 ## The ladder
 

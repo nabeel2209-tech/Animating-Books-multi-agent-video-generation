@@ -15,6 +15,7 @@ from ..bible.store import Bible
 from ..cache import AssetCache
 from ..providers.base import Backends
 from ..providers.fake import local_backends
+from ..providers.comfy import DEFAULT_CHECKPOINT, resolve_image_backend
 from ..providers.ollama import DEFAULT_MODEL, resolve_llm
 from .gates import RetryPolicy
 from .state import Budget, Charge
@@ -31,6 +32,9 @@ class Studio:
         auto_approve: bool = False,
         model: str | None = DEFAULT_MODEL,
         host: str | None = None,
+        image_backend: str = "auto",
+        comfy_host: str | None = None,
+        checkpoint: str = DEFAULT_CHECKPOINT,
     ) -> None:
         self.run_dir = Path(run_dir)
         self.bible = Bible(self.run_dir / "bible")
@@ -51,6 +55,21 @@ class Studio:
             self.llm, self.llm_status = resolve_llm(model, **kwargs)
         if self.backends.llm is None or model is None:
             self.backends.llm = self.llm
+
+        # A real image engine if one is running, the local placeholder renderer
+        # otherwise. A missing engine makes the pictures worse; the pipeline,
+        # its gates and its timings are unaffected.
+        self.image_status = "local placeholder renderer"
+        if image_backend in ("auto", "comfy"):
+            kwargs = {"host": comfy_host} if comfy_host else {}
+            engine, reason = resolve_image_backend(checkpoint=checkpoint, **kwargs)
+            if engine is not None:
+                self.backends.image = engine
+                self.image_status = reason
+            elif image_backend == "comfy":
+                raise RuntimeError(f"--image-backend comfy was asked for but {reason}")
+            else:
+                self.image_status = f"local placeholder renderer -- {reason}"
 
     @property
     def checkpoint_path(self) -> Path:

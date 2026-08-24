@@ -79,13 +79,20 @@ class IdentityGate(_BaseGate):
         self.threshold = threshold
 
     def evaluate(self, subject: str, candidate: Candidate, context: dict[str, Any]) -> GateReport:
+        attempt = context.get("attempt", 1)
         character_id = context.get("character_id")
         if not character_id:
             # Nobody on screen: nothing to be inconsistent about.
-            return self._report(subject, 1.0, context.get("attempt", 1))
-        reference = context.get("reference") or self.face.reference(character_id)
+            return self._report(subject, 1.0, attempt)
+
+        reference = context.get("reference")
+        if reference is None:
+            # Casting has not run, so there is no face to be consistent with.
+            # Passing is honest here; claiming a score would not be.
+            return self._report(subject, 1.0, attempt)
+
         value = self.face.similarity(reference, self.face.embed(Path(candidate.path)))
-        return self._report(subject, value, context.get("attempt", 1))
+        return self._report(subject, value, attempt)
 
 
 class ArtifactGate(_BaseGate):

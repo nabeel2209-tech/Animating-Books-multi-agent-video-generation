@@ -12,7 +12,10 @@ from typing import Any
 
 from langgraph.types import interrupt
 
-from ..agents import CoverageAgent, Director, Librarian, LoreKeeper, Screenwriter
+from ..agents import (
+    CastingAgent, CoverageAgent, Director, Librarian, LoreKeeper, Screenwriter,
+    load_embedding,
+)
 from ..editor import Editor, FFmpegError, ffmpeg_available
 from ..bible.models import Character, Line, Scene, Shot
 from ..providers.base import IdentityRef, ImageRequest, SpeechRequest, VideoRequest
@@ -38,7 +41,10 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
         return {
             "scene_ids": [scene.id for scene in scenes],
             "charges": [Charge(node="ingest", unit="wall_seconds", amount=0.0)],
-            "notices": [f"segmented into {len(scenes)} scenes"],
+            "notices": [
+                f"images: {studio.image_status}",
+                f"segmented into {len(scenes)} scenes",
+            ],
         }
 
     # -- 02 plan -----------------------------------------------------------
@@ -99,6 +105,23 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
             notices.append(f"{character.name} -> {character.voice.voice_id}")
         return {"notices": [f"cast: {', '.join(notices)}"] if notices else []}
 
+    def cast_visual(state: RunState) -> dict:
+        """Lock one face per character before a single shot is rendered."""
+        agent = CastingAgent(
+            studio.backends.image, studio.backends.face, studio.cache,
+            candidates=max(4, studio.candidates),
+        )
+        result = agent.run(studio.bible)
+        notices = [
+            f"visual casting: {len(result['cast'])} locked, {result['images']} reference images"
+        ]
+        notices.extend(f"  not locked -- {reason}" for reason in result["rejected"][:3])
+        return {
+            "notices": notices,
+            "charges": [Charge(node="cast_visual", unit="requests",
+                               amount=float(result["images"]))],
+        }
+
     # -- human gates -------------------------------------------------------
 
     def _gate(state: RunState, name: str, summary: dict) -> dict:
@@ -121,8 +144,9 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
         return _gate(state, "story", {
             "scenes": bible.count(Scene),
             "characters": [c.name for c in bible.all(Character)],
+            "cast": [c.name for c in bible.all(Character) if c.visual.is_locked],
             "shots": bible.count(Shot),
-            "review": "character cards and the shot list, before anything is rendered",
+            "review": "character sheets and the shot list, before anything is rendered",
         })
 
     def gate_pacing(state: RunState) -> dict:
@@ -236,6 +260,13 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
             character = bible.find(Character, subject_id) if subject_id else None
             prompt = _shot_prompt(bible, shot, character)
 
+            reference = None
+            if character and character.visual.face_embedding:
+                try:
+                    reference = load_embedding(character.visual.face_embedding)
+                except (OSError, ValueError, KeyError):
+                    reference = None
+
             identities = []
             if character:
                 identities.append(IdentityRef(
@@ -274,7 +305,7 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
                        ArtifactGate()],
                 params=GenParams(seed=abs(hash(shot.id)) % 100000, candidates=studio.candidates),
                 policy=studio.policy,
-                context={"character_id": subject_id},
+                context={"character_id": subject_id, "reference": reference},
             )
             reports.extend(outcome.reports)
             keyframe_charge = Charge(
@@ -437,6 +468,7 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
 
     return {
         "ingest": ingest, "plan": plan, "refine": refine, "cast": cast,
+        "cast_visual": cast_visual,
         "gate_story": gate_story, "gate_pacing": gate_pacing,
         "speech": speech, "render_scene": render_scene,
         "sync": sync, "assemble": assemble,

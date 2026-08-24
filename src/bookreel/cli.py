@@ -14,7 +14,8 @@ from .agents import Librarian
 from .bible import Bible, Character, Line, Location, Scene, Shot
 from .cache import AssetCache
 from .editor import Editor, FFmpegError, ffmpeg_available
-from .providers.ollama import DEFAULT_MODEL
+from .providers.comfy import DEFAULT_CHECKPOINT, ComfyUIBackend
+from .providers.ollama import DEFAULT_MODEL, OllamaLLM
 from .run import Budget, Showrunner, Studio, Tier
 
 
@@ -133,6 +134,9 @@ def _studio(args) -> Studio:
         candidates=getattr(args, "candidates", 8),
         model=None if getattr(args, "no_model", False) else getattr(args, "model", None),
         host=getattr(args, "ollama_host", None),
+        image_backend=getattr(args, "image_backend", "auto"),
+        comfy_host=getattr(args, "comfy_host", None),
+        checkpoint=getattr(args, "checkpoint", DEFAULT_CHECKPOINT),
     )
 
 
@@ -220,6 +224,31 @@ def cmd_cut(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_doctor(args: argparse.Namespace) -> int:
+    """Report what is installed and what each missing piece costs you."""
+    print()
+    ok = True
+
+    available, detail = ffmpeg_available()
+    print(f"  {'OK  ' if available else 'MISS'}  ffmpeg      {detail}")
+    if not available:
+        print("        without it: no mp4 is cut; the edit list is still written")
+        ok = False
+
+    status = OllamaLLM(args.model).availability()
+    print(f"  {'OK  ' if status.ok else 'MISS'}  ollama      {status.reason}")
+    if not status.ok:
+        print("        without it: rule-based casting and coverage are used instead")
+
+    engine = ComfyUIBackend(host=args.comfy_host or "http://127.0.0.1:8188",
+                            checkpoint=args.checkpoint, timeout=5).availability()
+    print(f"  {'OK  ' if engine.ok else 'MISS'}  comfyui     {engine.reason}")
+    if not engine.ok:
+        print("        without it: keyframes are placeholder panels, timings still real")
+    print()
+    return 0 if ok else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="bookreel", description="Turn book text into an animated film."
@@ -246,6 +275,12 @@ def build_parser() -> argparse.ArgumentParser:
     history.add_argument("--limit", type=int, default=40)
     history.set_defaults(func=cmd_history)
 
+    doctor = sub.add_parser("doctor", help="check which local engines are available")
+    doctor.add_argument("--model", default=DEFAULT_MODEL)
+    doctor.add_argument("--comfy-host", default=None)
+    doctor.add_argument("--checkpoint", default=DEFAULT_CHECKPOINT)
+    doctor.set_defaults(func=cmd_doctor)
+
     cut = sub.add_parser("cut", help="mux a rendered run into an mp4")
     cut.add_argument("run")
     cut.add_argument("--out", default=None)
@@ -271,6 +306,12 @@ def build_parser() -> argparse.ArgumentParser:
             "--no-model", action="store_true",
             help="skip refinement entirely and keep the rule-based baseline",
         )
+        sub_parser.add_argument(
+            "--image-backend", choices=["auto", "comfy", "fake"], default="auto",
+            help="auto uses ComfyUI when it is running, placeholders otherwise",
+        )
+        sub_parser.add_argument("--comfy-host", default=None)
+        sub_parser.add_argument("--checkpoint", default=DEFAULT_CHECKPOINT)
         if name == "run":
             sub_parser.add_argument(
                 "--tier", choices=[t.value for t in Tier], default=Tier.STORYBOARD.value
