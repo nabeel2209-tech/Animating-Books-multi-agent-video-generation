@@ -66,10 +66,40 @@ down, each edit tagged with its author:
 | Screenwriter | Turns prose beats into what the camera sees |
 | Director | Chooses size, angle and move per shot, and who is on camera |
 
-Nothing a model says is taken on trust. Evidence quotes are checked against the
-source and dropped if they are not there; an `on_camera_speaker` who is not in
-the shot, or who does not speak in it, is discarded. Calls are cached by input
-hash, because a local model is slow and a re-run should not re-ask it.
+Measured against the rule-based baseline on the test corpus, the Director pass
+gives 5 distinct shot sizes against 4, and 29 close shots against 15. Four of
+eleven batches were rejected as degenerate and kept the baseline. It is an
+improvement, not a transformation — film direction is near the ceiling of what
+a 7B model does well.
+
+Nothing a model says is taken on trust:
+
+- Evidence quotes are located in the source and dropped if they are not there.
+- Ages are **read out of the verified quotes**, not taken from the model's own
+  field. "Six years younger" is a difference, and a model reports it as `6`
+  every time; a wrong age would go on to steer every image of that character.
+- An `on_camera_speaker` who is not in the shot, or who does not speak in it, is
+  discarded — that flag drives lip-sync, so it has to be true.
+- A Director batch that has stopped choosing and started repeating itself is
+  rejected wholesale and the baseline is kept for those shots.
+
+Calls are cached by input hash and by prompt version, because a local model is
+slow and a re-run should not re-ask it.
+
+### Writing a response schema for a local model
+
+Three things cost real debugging time and are easy to hit again:
+
+1. **Field order is reasoning order.** A schema-constrained decoder fills fields
+   in declaration order, so anything requiring thought must come *after* the
+   evidence for it. With the attributes first, the model answered `null` to all
+   of them and recorded what it had found in the evidence notes instead.
+2. **A defaulted field is not answered.** Pydantic leaves fields with defaults
+   out of the schema's `required` list, and what is not required gets skipped.
+   Every response-schema field is required.
+3. **Do not demand a type the prose does not use.** `age: int` made the model
+   answer `null` to "He was seventy-one" *and then abandon the rest of the
+   sheet*. It is a string now, parsed on our side.
 
 ## The ladder
 

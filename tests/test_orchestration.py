@@ -301,3 +301,22 @@ class TestGates:
     def test_identity_gate_passes_when_nobody_is_on_screen(self):
         gate = IdentityGate(face=None, threshold=0.55)
         assert gate.evaluate("sh1", Candidate(path="x"), {}).passed
+
+
+class TestRefinementIsOptional:
+    def test_a_run_without_a_model_still_finishes(self, run_dir):
+        """A missing model degrades the output; it never stops the run."""
+        show = _show(run_dir)
+        show.start(Tier.STORYBOARD)
+        result = show.approve()
+
+        assert result.finished
+        assert result.counts.get("keyframe", 0) > 0
+        assert any("refinement skipped" in notice for notice in result.notices)
+
+    def test_the_skip_notice_says_what_to_do(self, run_dir):
+        show = _show(run_dir)
+        show.start(Tier.STORYBOARD)
+        result = show.approve()
+        skipped = [n for n in result.notices if "refinement skipped" in n]
+        assert skipped and len(skipped[0]) > len("refinement skipped -- ")

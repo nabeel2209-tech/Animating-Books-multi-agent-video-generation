@@ -64,24 +64,48 @@ class TestWithoutAModelNothingChanges:
         assert all(line.speaker_id for line in bible.all(Line) if line.dialogue)
 
 
+def _character_sheet(**overrides):
+    """A full CharacterSheet payload. Every field is required by the schema."""
+    payload = {
+        "evidence": [], "age": None, "gender_presentation": None, "build": None,
+        "hair": None, "eyes": None, "skin": None, "marks": None,
+        "costume_default": None, "bearing": None,
+    }
+    payload.update(overrides)
+    return {"CharacterSheet": payload}
+
+
 class TestLoreKeeper:
     def _sheet(self, evidence):
-        return {
-            "CharacterSheet": {
-                "age": 41, "build": "small and square", "hair": "grey, tied back",
-                "eyes": "brown", "marks": "ink stain on the right hand",
-                "costume_default": "canvas apron", "evidence": evidence,
-            }
-        }
+        return _character_sheet(
+            age="41", build="small and square", hair="grey, tied back",
+            eyes="brown", marks="ink stain on the right hand",
+            costume_default="canvas apron", evidence=evidence,
+        )
 
     def test_canon_is_filled_from_the_sheet(self, bible, cache):
         llm = SchemaLLM(self._sheet([]))
         LoreKeeper(llm=llm, cache=cache).refine_characters(bible)
 
         ada = bible.get(Character, "ada")
-        assert ada.canon.age == 41
         assert ada.canon.hair == "grey, tied back"
         assert "small and square" in ada.canon.to_prompt()
+
+    def test_age_comes_from_a_verified_quote_not_the_field(self, bible, cache):
+        """The model's age field is ignored; an age must be pointed at."""
+        llm = SchemaLLM(self._sheet([
+            {"quote": "Ada waited by the door of the workshop", "supports": "bearing"},
+        ]))
+        LoreKeeper(llm=llm, cache=cache).refine_characters(bible)
+        assert bible.get(Character, "ada").canon.age is None
+
+    def test_a_relative_age_is_refused(self, bible, cache):
+        """'six years younger' is a difference, and a wrong age steers every image."""
+        llm = SchemaLLM(_character_sheet(age="6", evidence=[
+            {"quote": "Blake set the lamp down on the bench", "supports": "bearing"},
+        ]))
+        LoreKeeper(llm=llm, cache=cache).refine_characters(bible)
+        assert bible.get(Character, "blake").canon.age is None
 
     def test_the_edit_is_recorded_as_a_revision_by_the_agent(self, bible, cache):
         LoreKeeper(llm=SchemaLLM(self._sheet([])), cache=cache).refine_characters(bible)
@@ -176,20 +200,24 @@ class TestScreenwriter:
 
 class TestDirector:
     def _plan(self, bible, speaker):
+        """Sizes must vary or the degenerate-plan gate rejects the batch."""
+        rotation = ["cu", "ws", "mcu", "ms"]
         shots = [s for s in bible.all(Shot) if s.scene_id == bible.all(Scene)[0].id]
         return {"SceneCoverage": {"shots": [
-            {"shot_id": shot.id, "size": "cu", "angle": "eye", "move": "push_in",
+            {"shot_id": shot.id, "size": rotation[index % len(rotation)],
+             "angle": "eye", "move": "push_in",
              "on_camera_speaker": speaker, "composition": "tight single"}
-            for shot in shots
+            for index, shot in enumerate(shots)
         ]}}
 
     def test_coverage_is_applied(self, bible, cache):
         llm = SchemaLLM(self._plan(bible, None))
-        Director(llm=llm, cache=cache).run(bible)
+        result = Director(llm=llm, cache=cache).run(bible)
 
         first_scene = bible.all(Scene)[0].id
         shots = [s for s in bible.all(Shot) if s.scene_id == first_scene]
-        assert all(shot.size is ShotSize.CLOSE for shot in shots)
+        assert result["rejected_batches"] == 0
+        assert any(shot.size is ShotSize.CLOSE for shot in shots)
         assert all(shot.composition == "tight single" for shot in shots)
 
     def test_a_speaker_who_is_not_in_the_shot_is_dropped(self, bible, cache):
@@ -216,7 +244,7 @@ class TestDirector:
 
 class TestCallsAreCached:
     def test_a_second_pass_asks_the_model_nothing(self, bible, cache):
-        answers = {"CharacterSheet": {"age": 41, "evidence": []}}
+        answers = _character_sheet(age="41")
 
         first = LoreKeeper(llm=SchemaLLM(answers), cache=cache)
         first.refine_characters(bible)
@@ -230,10 +258,30 @@ class TestCallsAreCached:
 
 class TestMentionWindows:
     def test_windows_span_the_whole_text(self):
-        text = "Ada. " + ("filler word " * 400) + "Ada again at the end."
-        windows = mention_windows(text, "Ada")
+        middle = "\n\n".join(["Blake walked on." * 8] * 6)
+        text = f"Ada waited.\n\n{middle}\n\nAda again at the end."
+        windows = mention_windows(text, "Ada", others=["Ada", "Blake"])
         assert len(windows) >= 2
         assert "again at the end" in windows[-1]
+
+    def test_a_window_follows_the_subject_past_the_name(self):
+        """Descriptions arrive in the paragraph after the name, in pronouns."""
+        text = (
+            "Ada opened the door.\n\n"
+            "She was thirty-four years old, with a scar on her wrist.\n\n"
+            "Blake said nothing at all."
+        )
+        windows = mention_windows(text, "Ada", others=["Ada", "Blake"])
+        assert any("thirty-four" in window for window in windows)
+
+    def test_a_window_stops_when_another_character_takes_over(self):
+        text = (
+            "Ada opened the door.\n\n"
+            "She was thirty-four years old.\n\n"
+            "Blake was entirely bald and very tall."
+        )
+        windows = mention_windows(text, "Ada", others=["Ada", "Blake"])
+        assert not any("bald" in window for window in windows)
 
     def test_a_name_that_never_appears_yields_nothing(self):
         assert mention_windows("nobody here", "Ada") == []
@@ -241,3 +289,129 @@ class TestMentionWindows:
     def test_sampling_is_capped(self):
         text = " ".join(["Ada walks."] * 500)
         assert len(mention_windows(text, "Ada", limit=5)) <= 5
+
+
+class TestAgeIsCheckedNotBelieved:
+    def test_absolute_ages_are_read(self):
+        from bookreel.agents.refine import age_from_evidence
+        assert age_from_evidence(["She was thirty-four years old, tall"]) == 34
+        assert age_from_evidence(["He was seventy-one, small, entirely bald"]) == 71
+        assert age_from_evidence(["Ada was 41 years old"]) == 41
+
+    def test_relative_ages_are_refused(self):
+        from bookreel.agents.refine import age_from_evidence
+        assert age_from_evidence(["Marcus was six years younger than his sister"]) is None
+        assert age_from_evidence(["She was older than the boat"]) is None
+
+    def test_prose_numbers_convert(self):
+        from bookreel.agents.refine import parse_age
+        assert parse_age("seventy-one") == 71
+        assert parse_age("thirty four") == 34
+        assert parse_age("ancient") is None
+        assert parse_age("200") is None
+
+
+class TestLocationConsolidation:
+    def test_variants_of_one_place_collapse(self, bible, cache):
+        """Independent per-scene calls cannot agree; one pass over them can."""
+        settings = {"SceneSetting": {
+            "location_name": "the lamphouse", "location_description": "cold",
+            "interior": True, "time_of_day": "night", "mood": "tense", "summary": "x",
+        }}
+
+        class TwoStep:
+            model = "stub"
+
+            def __init__(self):
+                self.seen = []
+
+            def complete(self, *, system, user, schema=None):
+                self.seen.append(schema.__name__)
+                if schema.__name__ == "LocationMap":
+                    return schema.model_validate({"mapping": [
+                        {"raw": "the lamphouse", "canonical": "the lamphouse"},
+                    ]})
+                return schema.model_validate(settings["SceneSetting"])
+
+        llm = TwoStep()
+        LoreKeeper(llm=llm, cache=cache).refine_scenes(bible)
+        assert bible.count(Location) == 1
+        assert bible.all(Location)[0].name == "the lamphouse"
+
+    def test_an_invented_canonical_name_is_ignored(self, bible, cache):
+        from bookreel.agents.refine import LoreKeeper as LK
+        keeper = LK(llm=None, cache=cache)
+        keeper.llm = type("L", (), {
+            "model": "stub",
+            "complete": lambda self, *, system, user, schema=None: schema.model_validate(
+                {"mapping": [{"raw": "the mole", "canonical": "Atlantis"}]}
+            ),
+        })()
+        merged = keeper._consolidate({"the mole", "the lamphouse"})
+        assert merged == {}, "a place nobody described cannot be canonical"
+
+
+class TestDegeneratePlansAreRejected:
+    """A local model asked for eight plans will sometimes copy its own entry."""
+
+    def _entries(self, sizes):
+        from bookreel.agents.refine import ShotPlan
+        return [
+            ShotPlan(shot_id=f"sh{i}", size=s, angle="eye", move="static",
+                     on_camera_speaker=None, composition="x")
+            for i, s in enumerate(sizes)
+        ]
+
+    def test_a_long_run_of_one_size_is_degenerate(self):
+        assert Director()._is_degenerate(self._entries(["ws"] * 6))
+
+    def test_a_varied_plan_is_kept(self):
+        assert not Director()._is_degenerate(
+            self._entries(["ws", "mcu", "cu", "ms", "mcu", "ws"])
+        )
+
+    def test_a_short_batch_is_never_judged(self):
+        assert not Director()._is_degenerate(self._entries(["ws", "ws", "ws"]))
+
+    def test_a_repetitive_batch_leaves_the_baseline_alone(self, bible, cache):
+        shots = [s for s in bible.all(Shot) if s.scene_id == bible.all(Scene)[0].id]
+        before = {s.id: s.size for s in shots}
+        llm = SchemaLLM({"SceneCoverage": {"shots": [
+            {"shot_id": s.id, "size": "ws", "angle": "eye", "move": "static",
+             "on_camera_speaker": None, "composition": "flat"} for s in shots
+        ]}})
+        result = Director(llm=llm, cache=cache).run(bible)
+
+        assert result["rejected_batches"] >= 1
+        assert {s.id: s.size for s in bible.all(Shot) if s.id in before} == before
+
+
+class TestABackendFailureDegradesTheRun:
+    """A missing or broken model costs one record its refinement, nothing more."""
+
+    class Exploding:
+        model = "stub"
+
+        def complete(self, *, system, user, schema=None):
+            raise TimeoutError("timed out after 300.0s")
+
+    def test_a_timeout_leaves_the_baseline_intact(self, bible, cache):
+        before = {c.id: c.content_hash() for c in bible.all(Character)}
+        keeper = LoreKeeper(llm=self.Exploding(), cache=cache)
+        result = keeper.run(bible)
+
+        assert result["failed"] > 0
+        assert {c.id: c.content_hash() for c in bible.all(Character)} == before
+
+    def test_the_failure_is_reported_not_swallowed(self, bible, cache):
+        keeper = LoreKeeper(llm=self.Exploding(), cache=cache)
+        keeper.run(bible)
+        assert any("TimeoutError" in failure for failure in keeper.failures)
+
+    def test_the_director_survives_a_dead_backend(self, bible, cache):
+        director = Director(llm=self.Exploding(), cache=cache)
+        assert director.run(bible)["failed"] > 0
+
+    def test_a_failure_does_not_poison_the_cache(self, bible, cache):
+        LoreKeeper(llm=self.Exploding(), cache=cache).run(bible)
+        assert len(cache) == 0, "a failed call must leave nothing cached"

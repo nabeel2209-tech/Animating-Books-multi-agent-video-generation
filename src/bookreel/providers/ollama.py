@@ -53,7 +53,7 @@ class OllamaLLM:
         model: str = DEFAULT_MODEL,
         *,
         host: str = DEFAULT_HOST,
-        timeout: float = 180.0,
+        timeout: float = 300.0,
         temperature: float = 0.1,
         num_ctx: int = 8192,
         max_repairs: int = 1,

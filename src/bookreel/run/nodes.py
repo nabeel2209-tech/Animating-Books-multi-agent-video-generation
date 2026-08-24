@@ -75,6 +75,8 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
                 for key, value in result.items() if key != "calls"
             )
             notices.append(f"{agent.name}: {detail} ({result.get('calls', 0)} calls)")
+            for failure in agent.failures[:3]:
+                notices.append(f"  {agent.name} fell back to baseline -- {failure}")
             charges.append(Charge(
                 node="refine", subject=agent.name, unit="requests",
                 amount=float(result.get("calls", 0)),
