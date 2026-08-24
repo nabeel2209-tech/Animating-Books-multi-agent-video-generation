@@ -165,14 +165,29 @@ These are load-bearing. Tests assert each one.
    measured segment durations, not intended ones. Both exist because per-shot
    rounding accumulates into visible drift over a few minutes.
 
+## Next step
+
+Install ComfyUI + SDXL (see above), then `bookreel doctor` to confirm, then:
+
+```
+bookreel run runs/x --tier storyboard --image-backend comfy --candidates 3
+```
+
+**Do the real keyframes before the identity loop.** Three of the four locks
+already work with core nodes — style, location plate, continuity chain — so this
+gives a populated film to look at first.
+
+**Then the face embedder.** `FakeFace` reads identity out of PNG metadata that
+the placeholder renderer writes. Real SDXL images will not have it, so it
+returns near-random vectors: casting cohesion fails and every identity gate
+becomes noise. Closing that needs `insightface` + `onnxruntime` (ArcFace, which
+is what the design specified) behind the existing `FaceEmbedder` protocol, plus
+the ComfyUI IPAdapter Plus pack for the conditioning half.
+
 ## Not built yet
 
-**Visual casting** — turnaround sheets and per-character LoRAs. Identity is
-currently verified against the backend's reference embedding, which keeps the
-gate honest but is not a trained lock.
-
-**Real generative backends.** The provider protocols are in place and the local
-fakes satisfy them; swapping in a real image or video model is an adapter.
+**Per-character LoRAs.** Training one on 16 GB of unified memory is impractical;
+IP-Adapter FaceID gives most of the identity lock without it.
 
 **Music and ambience.** The Sound agent places nothing yet; the mix is dialogue
 and narration over silence.
