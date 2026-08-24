@@ -12,10 +12,11 @@ from typing import Any
 
 from langgraph.types import interrupt
 
-from ..agents import CoverageAgent, Librarian
+from ..agents import CoverageAgent, Director, Librarian, LoreKeeper, Screenwriter
+from ..editor import Editor, FFmpegError, ffmpeg_available
 from ..bible.models import Character, Line, Scene, Shot
 from ..providers.base import IdentityRef, ImageRequest, SpeechRequest, VideoRequest
-from ..timing import emphasis_for
+from ..timing import duration_for_frames, emphasis_for, frames_for
 from .gates import (
     ArtifactGate, Candidate, DurationGate, GenParams, IdentityGate, SyncGate, run_gated,
 )
@@ -51,6 +52,34 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
             ],
             "charges": [Charge(node="plan", unit="wall_seconds", amount=0.0)],
         }
+
+    def refine(state: RunState) -> dict:
+        """Let a local model improve what the baseline laid down.
+
+        Nothing here creates records. Each pass edits existing ones, so a run
+        without a model produces the same film, just a blunter one.
+        """
+        if studio.llm is None:
+            return {"notices": [f"refinement skipped -- {studio.llm_status}"]}
+
+        notices = [f"local model: {studio.llm_status}"]
+        charges: list[Charge] = []
+        for agent_class in (LoreKeeper, Screenwriter, Director):
+            agent = agent_class(llm=studio.llm, cache=studio.cache)
+            result = agent.run(studio.bible)
+            if "skipped" in result:
+                notices.append(f"{agent.name}: {result['skipped']}")
+                continue
+            detail = ", ".join(
+                f"{key}={len(value) if isinstance(value, list) else value}"
+                for key, value in result.items() if key != "calls"
+            )
+            notices.append(f"{agent.name}: {detail} ({result.get('calls', 0)} calls)")
+            charges.append(Charge(
+                node="refine", subject=agent.name, unit="requests",
+                amount=float(result.get("calls", 0)),
+            ))
+        return {"notices": notices, "charges": charges}
 
     def cast(state: RunState) -> dict:
         """Fix a voice per character for the whole film.
@@ -154,13 +183,21 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
         }
 
     def _apply_durations(bible) -> None:
-        """A shot runs as long as the audio it carries, plus a breath."""
+        """A shot runs as long as the audio it carries, plus a breath.
+
+        Rounded up to a whole frame, because everything downstream assumes the
+        nominal length is the real one. Without this the encoder rounds each
+        shot on its own and the drift accumulates -- by the end of a feature the
+        subtitles would be seconds out.
+        """
+        fps = bible.meta.style.fps
         lines = {line.id: line for line in bible.all(Line)}
         for shot in bible.all(Shot):
             carried = [lines[lid].duration_s for lid in shot.line_ids if lid in lines]
             measured = sum(value for value in carried if value)
             # A shot with no line still needs a length; an establisher holds.
-            shot.duration_s = round(measured + 0.35, 3) if measured else 2.0
+            wanted = (measured + 0.35) if measured else 2.0
+            shot.duration_s = duration_for_frames(frames_for(wanted, fps), fps)
             bible.put(shot, by="director", reason="duration set from measured audio")
 
     # -- 03 render: fan out per scene --------------------------------------
@@ -346,7 +383,11 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
         return {"reports": reports, "charges": charges, "produced": produced, "notices": notices}
 
     def assemble(state: RunState) -> dict:
-        """Write the edit decision list. ffmpeg turns it into the cut."""
+        """Write the edit decision list, then cut the film from it.
+
+        The list is written either way: it is the readable record of what the
+        Director decided, and it is what a human diffs when a cut looks wrong.
+        """
         bible = studio.bible
         shots = [shot for shot in bible.all(Shot) if shot.clip_path]
         edl_path = studio.run_dir / "edit.edl"
@@ -366,14 +407,34 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
             "# start      dur     transition  clip  audio\n" + "\n".join(rows) + "\n",
             encoding="utf-8",
         )
+        notices = [f"edit list: {len(shots)} shots, {clock:.1f}s runtime"]
+
+        available, detail = ffmpeg_available()
+        if not available:
+            notices.append(f"not cut -- {detail}")
+            return {"final_cut": str(edl_path), "notices": notices,
+                    "charges": [Charge(node="assemble", unit="wall_seconds", amount=0.0)]}
+
+        try:
+            report = Editor(bible, studio.cache, studio.run_dir).render()
+        except FFmpegError as exc:
+            notices.append(f"cut failed, edit list kept: {exc}")
+            return {"final_cut": str(edl_path), "notices": notices,
+                    "charges": [Charge(node="assemble", unit="wall_seconds", amount=0.0)]}
+
+        notices.append(
+            f"cut: {report.shots} shots in {report.segments} segments "
+            f"({report.dissolves} dissolves), {report.duration_s:.1f}s"
+        )
+        notices.extend(report.warnings[:3])
         return {
-            "final_cut": str(edl_path),
-            "notices": [f"edit list: {len(shots)} shots, {clock:.1f}s runtime"],
+            "final_cut": report.path,
+            "notices": notices,
             "charges": [Charge(node="assemble", unit="wall_seconds", amount=0.0)],
         }
 
     return {
-        "ingest": ingest, "plan": plan, "cast": cast,
+        "ingest": ingest, "plan": plan, "refine": refine, "cast": cast,
         "gate_story": gate_story, "gate_pacing": gate_pacing,
         "speech": speech, "render_scene": render_scene,
         "sync": sync, "assemble": assemble,

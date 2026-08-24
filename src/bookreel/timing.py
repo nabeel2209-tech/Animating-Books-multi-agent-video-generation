@@ -65,7 +65,12 @@ def frames_for(duration_s: float, fps: int) -> int:
 
 
 def duration_for_frames(frames: int, fps: int) -> float:
-    return round(frames / fps, 4)
+    """Exact seconds for a frame count.
+
+    Deliberately unrounded: 1/24s has no short decimal form, and rounding here
+    is what lets per-shot error accumulate into visible subtitle drift.
+    """
+    return frames / fps
 
 
 def emphasis_for(intensity: float) -> float:

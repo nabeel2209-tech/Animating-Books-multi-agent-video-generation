@@ -13,6 +13,8 @@ from pathlib import Path
 from .agents import Librarian
 from .bible import Bible, Character, Line, Location, Scene, Shot
 from .cache import AssetCache
+from .editor import Editor, FFmpegError, ffmpeg_available
+from .providers.ollama import DEFAULT_MODEL
 from .run import Budget, Showrunner, Studio, Tier
 
 
@@ -126,7 +128,12 @@ def _show_gate(result) -> None:
 
 
 def _studio(args) -> Studio:
-    return Studio(Path(args.run), candidates=getattr(args, "candidates", 8))
+    return Studio(
+        Path(args.run),
+        candidates=getattr(args, "candidates", 8),
+        model=None if getattr(args, "no_model", False) else getattr(args, "model", None),
+        host=getattr(args, "ollama_host", None),
+    )
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -186,6 +193,33 @@ def cmd_resume(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_cut(args: argparse.Namespace) -> int:
+    """Re-cut without re-rendering. Unchanged shots come from the cache."""
+    available, detail = ffmpeg_available()
+    if not available:
+        print(f"  {detail}", file=sys.stderr)
+        return 1
+
+    studio = Studio(Path(args.run), model=None)
+    try:
+        report = Editor(
+            studio.bible, studio.cache, studio.run_dir, dissolve_s=args.dissolve
+        ).render(args.out)
+    except FFmpegError as exc:
+        print(f"  {exc}", file=sys.stderr)
+        return 1
+
+    print(f"\n  {report.path}")
+    print(f"    {report.shots} shots, {report.segments} segments, "
+          f"{report.dissolves} dissolves")
+    print(f"    {report.duration_s:.1f}s")
+    print(f"    subtitles: {report.subtitles}")
+    for warning in report.warnings[:5]:
+        print(f"    warn: {warning}")
+    print()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="bookreel", description="Turn book text into an animated film."
@@ -212,6 +246,12 @@ def build_parser() -> argparse.ArgumentParser:
     history.add_argument("--limit", type=int, default=40)
     history.set_defaults(func=cmd_history)
 
+    cut = sub.add_parser("cut", help="mux a rendered run into an mp4")
+    cut.add_argument("run")
+    cut.add_argument("--out", default=None)
+    cut.add_argument("--dissolve", type=float, default=0.7)
+    cut.set_defaults(func=cmd_cut)
+
     for name, help_text, func in (
         ("run", "render a run up to a tier", cmd_run),
         ("approve", "approve the gate a run is held at", cmd_approve),
@@ -222,6 +262,15 @@ def build_parser() -> argparse.ArgumentParser:
         sub_parser.add_argument("run")
         sub_parser.add_argument("--thread", default="main")
         sub_parser.add_argument("--candidates", type=int, default=8)
+        sub_parser.add_argument(
+            "--model", default=DEFAULT_MODEL,
+            help="local Ollama model for the refinement passes",
+        )
+        sub_parser.add_argument("--ollama-host", default=None)
+        sub_parser.add_argument(
+            "--no-model", action="store_true",
+            help="skip refinement entirely and keep the rule-based baseline",
+        )
         if name == "run":
             sub_parser.add_argument(
                 "--tier", choices=[t.value for t in Tier], default=Tier.STORYBOARD.value

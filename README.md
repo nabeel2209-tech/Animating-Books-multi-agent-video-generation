@@ -11,8 +11,14 @@ uv pip install --python .venv/bin/python -e ".[dev,image]"
 .venv/bin/python -m bookreel ingest corpus/lamplighter.txt --out runs/lamplighter
 .venv/bin/python -m bookreel run runs/lamplighter --tier final   # holds at the story gate
 .venv/bin/python -m bookreel approve runs/lamplighter            # holds at the pacing gate
-.venv/bin/python -m bookreel approve runs/lamplighter            # writes the edit list
+.venv/bin/python -m bookreel approve runs/lamplighter            # cuts film.mp4 + film.srt
 .venv/bin/python -m bookreel show runs/lamplighter
+```
+
+Re-cut without re-rendering (unchanged shots come from the cache):
+
+```
+.venv/bin/python -m bookreel cut runs/lamplighter --dissolve 0.7
 ```
 
 Runs cost nothing: the default backends are local and deterministic, and the
@@ -32,10 +38,38 @@ the run instead.
 | `providers/fake.py` | Deterministic local backends; the whole pipeline runs with no API key |
 | `agents/librarian.py` | Segments a source text into scenes at real boundaries |
 | `agents/coverage.py` | Baseline cast, quote attribution, default shot coverage |
+| `agents/refine.py` | Lore Keeper, Screenwriter, Director — local-model passes |
+| `providers/ollama.py` | Local model over Ollama; no paid API anywhere |
+| `editor.py` | ffmpeg mux: normalised shots, real transitions, subtitles |
 | `run/state.py` | Graph state, budget ledger, gate reports |
 | `run/gates.py` | Gates and the escalating retry ladder |
 | `run/graph.py` | The LangGraph graph: tier ladder, scene fan-out, human gates |
 | `run/runner.py` | The Showrunner — drives, holds, resumes, reports |
+
+## The local model
+
+Refinement runs against Ollama on `localhost:11434`. It is optional: with no
+model the rule-based baseline stands and the run still finishes.
+
+```
+ollama pull qwen2.5:7b
+.venv/bin/python -m bookreel run runs/x --tier final --model qwen2.5:7b
+.venv/bin/python -m bookreel run runs/x --tier final --no-model   # baseline only
+```
+
+Three passes, none of which create records — they revise what the baseline laid
+down, each edit tagged with its author:
+
+| Pass | What it adds over the baseline |
+|---|---|
+| Lore Keeper | Appearance aggregated across the whole book; names each scene's setting and merges repeats into one location |
+| Screenwriter | Turns prose beats into what the camera sees |
+| Director | Chooses size, angle and move per shot, and who is on camera |
+
+Nothing a model says is taken on trust. Evidence quotes are checked against the
+source and dropped if they are not there; an `on_camera_speaker` who is not in
+the shot, or who does not speak in it, is discarded. Calls are cached by input
+hash, because a local model is slow and a re-run should not re-ask it.
 
 ## The ladder
 
@@ -63,15 +97,18 @@ These are load-bearing. Tests assert each one.
    built from, drives cache keys), or every asset invalidates itself.
 7. **The store owns its records.** Reads return copies, so an agent's edit
    cannot vanish and parallel branches cannot see each other's half-writes.
+8. **A shot is a whole number of frames**, and the subtitle clock is built from
+   measured segment durations, not intended ones. Both exist because per-shot
+   rounding accumulates into visible drift over a few minutes.
 
 ## Not built yet
 
-**Lore Keeper** (character appearance aggregated across the whole book),
-**Screenwriter** and **Director** (they refine what `coverage.py` lays down),
-**visual casting** (turnaround sheets and per-character LoRAs — identity is
+**Visual casting** — turnaround sheets and per-character LoRAs. Identity is
 currently verified against the backend's reference embedding, which keeps the
-gate honest but is not a trained lock), and the **ffmpeg editor** (the Editor
-writes `edit.edl`; turning it into an mp4 is the next step).
+gate honest but is not a trained lock.
 
-The four agents above are the ones that want a language model. There is no paid
-API in this project, so they are meant to run against a local model.
+**Real generative backends.** The provider protocols are in place and the local
+fakes satisfy them; swapping in a real image or video model is an adapter.
+
+**Music and ambience.** The Sound agent places nothing yet; the mix is dialogue
+and narration over silence.

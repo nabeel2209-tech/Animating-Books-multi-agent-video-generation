@@ -53,7 +53,7 @@ class TestTierLadder:
         assert "lipsync" not in result.counts
         assert result.final_cut is None
 
-    def test_final_goes_all_the_way_to_an_edit_list(self, run_dir):
+    def test_final_goes_all_the_way_to_a_finished_cut(self, run_dir):
         show = _show(run_dir)
         show.start(Tier.FINAL)
         show.approve()
@@ -61,7 +61,18 @@ class TestTierLadder:
 
         assert result.finished
         assert result.final_cut and Path(result.final_cut).exists()
-        assert "start" in Path(result.final_cut).read_text()
+
+        # The edit list is written either way: it is the readable record of
+        # what the Director decided, and what a human diffs when a cut is wrong.
+        edl = run_dir / "edit.edl"
+        assert edl.exists() and "transition" in edl.read_text()
+
+        from bookreel.editor import ffmpeg_available
+        if ffmpeg_available()[0]:
+            assert Path(result.final_cut).suffix == ".mp4"
+            assert (run_dir / "film.srt").exists()
+        else:
+            assert Path(result.final_cut).suffix == ".edl"
 
 
 class TestHumanGates:

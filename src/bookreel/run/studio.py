@@ -15,6 +15,7 @@ from ..bible.store import Bible
 from ..cache import AssetCache
 from ..providers.base import Backends
 from ..providers.fake import local_backends
+from ..providers.ollama import DEFAULT_MODEL, resolve_llm
 from .gates import RetryPolicy
 from .state import Budget, Charge
 
@@ -28,6 +29,8 @@ class Studio:
         policy: RetryPolicy | None = None,
         candidates: int = 8,
         auto_approve: bool = False,
+        model: str | None = DEFAULT_MODEL,
+        host: str | None = None,
     ) -> None:
         self.run_dir = Path(run_dir)
         self.bible = Bible(self.run_dir / "bible")
@@ -38,6 +41,16 @@ class Studio:
         self.candidates = candidates
         self.auto_approve = auto_approve
         self.ledger = Ledger()
+
+        # Resolved once per run. None means every refinement pass is a no-op
+        # and the rule-based baseline stands.
+        if model is None:
+            self.llm, self.llm_status = None, "model disabled for this run"
+        else:
+            kwargs = {"host": host} if host else {}
+            self.llm, self.llm_status = resolve_llm(model, **kwargs)
+        if self.backends.llm is None or model is None:
+            self.backends.llm = self.llm
 
     @property
     def checkpoint_path(self) -> Path:

@@ -179,3 +179,24 @@ class TestRecordsAreOwnedByTheStore:
         bible.put(Shot(id="sh1", scene_id="s1", index=0), by="director")
         bible.all(Shot)[0].duration_s = 99.0
         assert bible.get(Shot, "sh1").duration_s is None
+
+
+class TestDelete:
+    def test_delete_removes_the_record_and_its_file(self, bible):
+        bible.put(Location(id="placeholder", name="tmp"), by="coverage")
+        assert bible.delete(Location, "placeholder", by="lore-keeper", reason="replaced")
+
+        assert not bible.exists(Location, "placeholder")
+        assert not (bible.root / "locations" / "placeholder.json").exists()
+        assert not Bible(bible.root).exists(Location, "placeholder")
+
+    def test_deleting_is_recorded_in_the_history(self, bible):
+        bible.put(Location(id="placeholder", name="tmp"), by="coverage")
+        bible.delete(Location, "placeholder", by="lore-keeper", reason="replaced")
+
+        entries = bible.history(kind="locations", record_id="placeholder")
+        assert entries[-1].by == "lore-keeper"
+        assert entries[-1].reason == "replaced"
+
+    def test_deleting_something_absent_is_false_not_an_error(self, bible):
+        assert bible.delete(Location, "never-existed", by="x") is False

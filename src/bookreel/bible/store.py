@@ -179,6 +179,22 @@ class Bible:
     def put_many(self, records: list[R], *, by: str, reason: str = "") -> list[R]:
         return [self.put(record, by=by, reason=reason) for record in records]
 
+    def delete(self, model: type[Record], record_id: str, *, by: str, reason: str = "") -> bool:
+        """Remove a record, recording the removal like any other change."""
+        with self._lock:
+            existing = self._records[model.kind].pop(record_id, None)
+            if existing is None:
+                return False
+            self._path(model.kind, record_id).unlink(missing_ok=True)
+            self._append_history(
+                RevEntry(
+                    at=datetime.now(timezone.utc), kind=model.kind, id=record_id,
+                    rev=existing.rev + 1, by=by,
+                    reason=reason or "deleted", hash="",
+                )
+            )
+            return True
+
     def _append_history(self, entry: RevEntry) -> None:
         with self._lock, open(self.root / self.HISTORY, "a", encoding="utf-8") as handle:
             handle.write(entry.model_dump_json() + "\n")
