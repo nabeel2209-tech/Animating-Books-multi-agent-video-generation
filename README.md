@@ -1,0 +1,77 @@
+# bookreel
+
+Multi-agent pipeline that turns book text into an animated film.
+Design: https://claude.ai/code/artifact/3d1760d8-1048-40cf-9d14-eef54f04c76e
+
+## Try it
+
+```
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -e ".[dev,image]"
+.venv/bin/python -m bookreel ingest corpus/lamplighter.txt --out runs/lamplighter
+.venv/bin/python -m bookreel run runs/lamplighter --tier final   # holds at the story gate
+.venv/bin/python -m bookreel approve runs/lamplighter            # holds at the pacing gate
+.venv/bin/python -m bookreel approve runs/lamplighter            # writes the edit list
+.venv/bin/python -m bookreel show runs/lamplighter
+```
+
+Runs cost nothing: the default backends are local and deterministic, and the
+budget's dollar cap defaults to zero, so anything that would spend money halts
+the run instead.
+
+## What is here
+
+| Module | Role |
+|---|---|
+| `bible/models.py` | The Story Bible schema — the shared state every agent reads and writes |
+| `bible/store.py` | Load, save, revision tracking, the audit log |
+| `hashing.py` | Canonical serialisation; the basis of both revisions and caching |
+| `cache.py` | Content-addressed asset cache keyed to bible records |
+| `timing.py` | Speech duration estimation and frame arithmetic |
+| `providers/base.py` | Backend protocols — no vendor is named above this line |
+| `providers/fake.py` | Deterministic local backends; the whole pipeline runs with no API key |
+| `agents/librarian.py` | Segments a source text into scenes at real boundaries |
+| `agents/coverage.py` | Baseline cast, quote attribution, default shot coverage |
+| `run/state.py` | Graph state, budget ledger, gate reports |
+| `run/gates.py` | Gates and the escalating retry ladder |
+| `run/graph.py` | The LangGraph graph: tier ladder, scene fan-out, human gates |
+| `run/runner.py` | The Showrunner — drives, holds, resumes, reports |
+
+## The ladder
+
+`--tier storyboard` renders keyframes and speech only. `--tier animatic` adds
+clips. `--tier final` adds lip-sync and the edit list, and is the only tier that
+passes the pacing gate. Each tier ends when its own deliverable exists, so a
+storyboard run cannot fall through into paying for video.
+
+## Design invariants
+
+These are load-bearing. Tests assert each one.
+
+1. **No agent is handed the book.** Agents read records. Context size is
+   independent of source length.
+2. **Re-running an agent that produces the same answer invalidates nothing.**
+   Bookkeeping fields are excluded from the content hash, so retries are free.
+3. **Every canonical fact carries the source span that justifies it**, so a
+   human reviewing a character card can see what the model read.
+4. **Audio is measured, never estimated,** once it exists; the measurement sets
+   the shot length.
+5. **Identity is a trained artifact, not an adjective** — and therefore
+   scoreable. The same face embedding conditions the sampler and judges it.
+6. **A cache key never includes what the render writes back.** Records separate
+   `content_hash` (what it is, drives revisions) from `input_hash` (what it was
+   built from, drives cache keys), or every asset invalidates itself.
+7. **The store owns its records.** Reads return copies, so an agent's edit
+   cannot vanish and parallel branches cannot see each other's half-writes.
+
+## Not built yet
+
+**Lore Keeper** (character appearance aggregated across the whole book),
+**Screenwriter** and **Director** (they refine what `coverage.py` lays down),
+**visual casting** (turnaround sheets and per-character LoRAs — identity is
+currently verified against the backend's reference embedding, which keeps the
+gate honest but is not a trained lock), and the **ffmpeg editor** (the Editor
+writes `edit.edl`; turning it into an mp4 is the next step).
+
+The four agents above are the ones that want a language model. There is no paid
+API in this project, so they are meant to run against a local model.

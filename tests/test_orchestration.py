@@ -1,0 +1,292 @@
+from pathlib import Path
+
+import pytest
+
+from bookreel.bible import Bible, Character, Line, Shot
+from bookreel.run import (
+    ArtifactGate, Budget, Candidate, GenParams, IdentityGate, RetryPolicy,
+    Showrunner, Studio, SyncGate, Tier, run_gated,
+)
+from bookreel.run.state import Charge, GateReport, spend_summary
+
+# The orchestration tests exercise routing, gates, caching and budgets -- none
+# of which care how long the book is. A tiny fixture keeps the suite fast; the
+# real corpus is exercised by the Librarian and coverage tests.
+CORPUS = Path(__file__).resolve().parent / "fixtures" / "tiny.txt"
+
+
+@pytest.fixture
+def run_dir(tmp_path):
+    root = tmp_path / "run"
+    root.mkdir()
+    bible = Bible.create(root / "bible", title="Tiny", source_path=CORPUS)
+    meta = bible.meta
+    meta.style.width, meta.style.height = 128, 72
+    bible.put(meta, by="test", reason="small frames keep the suite quick")
+    return root
+
+
+def _show(run_dir, **kwargs):
+    return Showrunner(Studio(run_dir, candidates=2, **kwargs))
+
+
+class TestTierLadder:
+    """Nothing expensive runs before its gate. That is the whole point."""
+
+    def test_storyboard_stops_before_any_video(self, run_dir):
+        show = _show(run_dir)
+        show.start(Tier.STORYBOARD)
+        result = show.approve()
+
+        assert result.finished
+        assert result.counts.get("keyframe", 0) > 0
+        assert "clip" not in result.counts, "a storyboard run must not render video"
+        assert result.spend.get("gpu_seconds", 0.0) == 0.0
+
+    def test_animatic_renders_clips_and_stops(self, run_dir):
+        show = _show(run_dir)
+        show.start(Tier.ANIMATIC)
+        result = show.approve()
+
+        assert result.finished
+        assert result.counts.get("clip", 0) > 0
+        assert "lipsync" not in result.counts
+        assert result.final_cut is None
+
+    def test_final_goes_all_the_way_to_an_edit_list(self, run_dir):
+        show = _show(run_dir)
+        show.start(Tier.FINAL)
+        show.approve()
+        result = show.approve()
+
+        assert result.finished
+        assert result.final_cut and Path(result.final_cut).exists()
+        assert "start" in Path(result.final_cut).read_text()
+
+
+class TestHumanGates:
+    def test_run_halts_at_the_story_gate_before_rendering(self, run_dir):
+        result = _show(run_dir).start(Tier.STORYBOARD)
+
+        assert not result.finished
+        assert result.awaiting is not None
+        assert result.awaiting.gate == "story"
+        assert result.awaiting.summary["shots"] > 0
+        assert result.counts == {}, "nothing may be rendered before approval"
+
+    def test_final_run_passes_through_two_gates(self, run_dir):
+        show = _show(run_dir)
+        first = show.start(Tier.FINAL)
+        second = show.approve()
+
+        assert first.awaiting.gate == "story"
+        assert second.awaiting.gate == "pacing"
+        assert second.awaiting.summary["clips"] > 0
+
+    def test_rejecting_a_gate_halts_the_run(self, run_dir):
+        show = _show(run_dir)
+        show.start(Tier.STORYBOARD)
+        result = show.reject(note="wrong face for the brother")
+
+        assert not result.finished
+        assert "wrong face for the brother" in (result.halted or "")
+        assert result.counts == {}
+
+    def test_auto_approve_skips_the_gates(self, run_dir):
+        result = _show(run_dir, auto_approve=True).start(Tier.STORYBOARD)
+        assert result.finished
+        assert result.counts.get("keyframe", 0) > 0
+
+
+class TestResumeAcrossProcesses:
+    def test_a_fresh_showrunner_continues_from_the_checkpoint(self, run_dir):
+        """A crash at hour three must not cost hours one and two."""
+        _show(run_dir).start(Tier.STORYBOARD)
+
+        # Everything in memory is gone; only the checkpoint and bible remain.
+        revived = _show(run_dir)
+        result = revived.approve()
+
+        assert result.finished
+        assert result.counts.get("keyframe", 0) > 0
+
+
+class TestCacheMakesRerunsCheap:
+    def test_second_run_regenerates_nothing(self, run_dir):
+        first = Studio(run_dir, candidates=2)
+        show = Showrunner(first, thread_id="one")
+        show.start(Tier.ANIMATIC)
+        show.approve()
+        objects_after_first = len(first.cache)
+
+        second = Studio(run_dir, candidates=2)
+        again = Showrunner(second, thread_id="two")
+        again.start(Tier.ANIMATIC)
+        again.approve()
+
+        assert len(second.cache) == objects_after_first, "no new objects on a re-run"
+        assert second.cache.stats.hit_rate == 1.0
+        assert second.cache.stats.misses == 0
+
+
+class TestBudget:
+    def test_a_cap_halts_the_run(self, run_dir):
+        show = _show(run_dir)
+        show.start(Tier.FINAL, budget=Budget(max_usd=0.0, max_gpu_seconds=30.0))
+        result = show.approve()
+
+        assert not result.finished
+        assert "budget" in (result.halted or "")
+
+    def test_overshoot_is_bounded_by_work_in_flight(self, run_dir):
+        """Parallel branches can each be mid-shot when the cap trips."""
+        show = _show(run_dir)
+        show.start(Tier.FINAL, budget=Budget(max_usd=0.0, max_gpu_seconds=30.0))
+        result = show.approve()
+        assert result.spend["gpu_seconds"] < 30.0 * 8
+
+    def test_spend_summary_totals_by_unit(self):
+        charges = [
+            Charge(node="clip", unit="gpu_seconds", amount=12.0, usd=0.4),
+            Charge(node="clip", unit="gpu_seconds", amount=8.0, usd=0.2),
+            Charge(node="speech", unit="requests", amount=3.0),
+        ]
+        assert spend_summary(charges) == {"usd": 0.6, "gpu_seconds": 20.0, "requests": 3.0}
+
+    def test_zero_dollar_cap_is_the_default(self):
+        assert Budget().max_usd == 0.0
+        assert Budget().exceeded_by([Charge(node="x", unit="requests", amount=1.0, usd=0.01)])
+
+
+class TestAudioDrivesTheClock:
+    def test_every_shot_gets_a_duration_from_its_audio(self, run_dir):
+        show = _show(run_dir)
+        show.start(Tier.STORYBOARD)
+        show.approve()
+
+        bible = Bible(run_dir / "bible")
+        shots = bible.all(Shot)
+        assert shots and all(shot.duration_s and shot.duration_s > 0 for shot in shots)
+
+    def test_a_shot_is_at_least_as_long_as_the_line_it_carries(self, run_dir):
+        show = _show(run_dir)
+        show.start(Tier.STORYBOARD)
+        show.approve()
+
+        bible = Bible(run_dir / "bible")
+        lines = {line.id: line for line in bible.all(Line)}
+        checked = 0
+        for shot in bible.all(Shot):
+            carried = [lines[lid].duration_s for lid in shot.line_ids if lid in lines]
+            if carried:
+                assert shot.duration_s >= sum(carried)
+                checked += 1
+        assert checked > 0
+
+
+class TestFramingAvoidsTheHardCase:
+    def test_most_dialogue_is_framed_to_need_no_lip_sync(self, run_dir):
+        show = _show(run_dir)
+        show.start(Tier.STORYBOARD)
+        show.approve()
+
+        bible = Bible(run_dir / "bible")
+        speaking = [shot for shot in bible.all(Shot) if shot.on_camera_speaker]
+        needing = [shot for shot in bible.all(Shot) if shot.needs_lip_sync()]
+        assert speaking, "somebody has to be on camera"
+        assert len(needing) < bible.count(Shot) / 2
+
+
+class TestRetryLadder:
+    def _gate_report(self, gate="identity", passed=False):
+        return GateReport(
+            gate=gate, subject="sh1", metric="face_cosine", value=0.4,
+            threshold=0.55, passed=passed, action="reseed",
+        )
+
+    def test_each_attempt_turns_a_different_knob(self):
+        policy = RetryPolicy()
+        params = GenParams(seed=1, adapter_weight=0.7, motion=0.5)
+        failed = [self._gate_report()]
+
+        second = policy.mutate(params, failed, 1)
+        third = policy.mutate(second, failed, 2)
+
+        assert second.seed != params.seed and third.seed != second.seed
+        assert params.adapter_weight < second.adapter_weight < third.adapter_weight
+        assert params.motion > second.motion > third.motion
+
+    def test_adapter_weight_has_a_ceiling(self):
+        policy = RetryPolicy(adapter_ceiling=0.9)
+        params = GenParams(adapter_weight=0.88)
+        for attempt in range(1, 6):
+            params = policy.mutate(params, [self._gate_report()], attempt)
+        assert params.adapter_weight <= 0.9
+
+    def test_a_passing_candidate_short_circuits_the_ladder(self):
+        calls = []
+
+        def generate(params):
+            calls.append(params.seed)
+            return [Candidate(path="x.png", seed=params.seed, meta={})]
+
+        outcome = run_gated(
+            subject="sh1", stage="keyframe", generate=generate,
+            gates=[ArtifactGate()], params=GenParams(candidates=1),
+        )
+        assert outcome.passed and outcome.attempts == 1 and len(calls) == 1
+
+    def test_exhausting_the_ladder_escalates_rather_than_looping(self):
+        calls = []
+
+        def generate(params):
+            calls.append(params.seed)
+            return [Candidate(path="x.png", seed=params.seed, meta={"bad_take": True})]
+
+        outcome = run_gated(
+            subject="sh1", stage="keyframe", generate=generate,
+            gates=[ArtifactGate()], params=GenParams(candidates=1),
+            policy=RetryPolicy(max_attempts=3),
+        )
+        assert not outcome.passed
+        assert len(calls) == 3, "the retry cap must be honoured"
+        assert outcome.escalation is not None
+        assert "reframe" in outcome.escalation.suggestion
+
+    def test_best_of_n_never_prefers_a_pretty_reject(self):
+        """A failing candidate must rank below every passing one."""
+        def generate(params):
+            return [
+                Candidate(path="bad.png", seed=1, meta={"bad_take": True}),
+                Candidate(path="good.png", seed=2, meta={"bad_take": False}),
+            ]
+
+        outcome = run_gated(
+            subject="sh1", stage="keyframe", generate=generate,
+            gates=[ArtifactGate()], params=GenParams(candidates=2),
+        )
+        assert outcome.chosen.path == "good.png"
+
+    def test_no_candidates_is_an_error_not_a_silent_pass(self):
+        with pytest.raises(RuntimeError, match="no candidates"):
+            run_gated(
+                subject="sh1", stage="keyframe", generate=lambda p: [],
+                gates=[ArtifactGate()], params=GenParams(),
+            )
+
+
+class TestGates:
+    def test_sync_gate_floor_is_six(self):
+        gate = SyncGate()
+        assert gate.evaluate("sh1", Candidate(path="x", meta={"lse_c": 6.1}), {}).passed
+        assert not gate.evaluate("sh1", Candidate(path="x", meta={"lse_c": 5.9}), {}).passed
+
+    def test_a_report_states_the_action_on_failure(self):
+        report = SyncGate().evaluate("sh1", Candidate(path="x", meta={"lse_c": 2.0}), {})
+        assert not report.passed
+        assert report.action == "fall back to cutaway framing"
+        assert report.margin < 0
+
+    def test_identity_gate_passes_when_nobody_is_on_screen(self):
+        gate = IdentityGate(face=None, threshold=0.55)
+        assert gate.evaluate("sh1", Candidate(path="x"), {}).passed
