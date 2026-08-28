@@ -139,6 +139,8 @@ def _studio(args) -> Studio:
         image_backend=getattr(args, "image_backend", "auto"),
         comfy_host=getattr(args, "comfy_host", None),
         checkpoint=getattr(args, "checkpoint", DEFAULT_CHECKPOINT),
+        face_backend=getattr(args, "face_backend", "auto"),
+        casting=not getattr(args, "no_casting", False),
     )
 
 
@@ -356,6 +358,11 @@ def build_parser() -> argparse.ArgumentParser:
         )
         sub_parser.add_argument("--comfy-host", default=None)
         sub_parser.add_argument("--checkpoint", default=DEFAULT_CHECKPOINT)
+        sub_parser.add_argument(
+            "--face-backend", choices=["auto", "arcface", "fake"], default="auto")
+        sub_parser.add_argument(
+            "--no-casting", action="store_true",
+            help="skip visual casting (use until identity conditioning is wired)")
         if name == "run":
             sub_parser.add_argument(
                 "--tier", choices=[t.value for t in Tier], default=Tier.STORYBOARD.value

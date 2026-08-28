@@ -320,3 +320,19 @@ class TestRefinementIsOptional:
         result = show.approve()
         skipped = [n for n in result.notices if "refinement skipped" in n]
         assert skipped and len(skipped[0]) > len("refinement skipped -- ")
+
+
+class TestNoTestReachesALiveBackend:
+    """Fixture scope let this slip once; it should not slip again."""
+
+    def test_a_default_studio_resolves_nothing_live(self, run_dir):
+        studio = Studio(run_dir)
+        assert studio.llm is None
+        assert "disabled in tests" in studio.llm_status
+        assert "disabled in tests" in studio.image_status
+        assert "disabled in tests" in studio.face_status
+
+    def test_the_placeholder_backends_are_what_get_used(self, run_dir):
+        studio = Studio(run_dir)
+        assert type(studio.backends.image).__name__ == "FakeImage"
+        assert type(studio.backends.face).__name__ == "FakeFace"

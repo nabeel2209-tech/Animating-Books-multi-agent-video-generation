@@ -56,7 +56,12 @@ def rendered(tmp_path_factory):
     meta.style.width, meta.style.height, meta.style.fps = 320, 180, 24
     bible.put(meta, by="test", reason="small frames keep the suite quick")
 
-    studio = Studio(root, candidates=2, model=None, auto_approve=True)
+    # Explicit about every backend: this fixture is module-scoped, so it is the
+    # kind of place a live engine can sneak in unnoticed.
+    studio = Studio(
+        root, candidates=2, model=None, auto_approve=True,
+        image_backend="fake", face_backend="fake", casting=False,
+    )
     Showrunner(studio).start(Tier.FINAL)
     studio.reload()
     return studio
@@ -206,7 +211,8 @@ class TestStoryboardTierStillCuts:
         meta.style.width, meta.style.height = 320, 180
         bible.put(meta, by="test", reason="small")
 
-        studio = Studio(root, candidates=1, model=None, auto_approve=True)
+        studio = Studio(root, candidates=1, model=None, auto_approve=True,
+                        image_backend="fake", face_backend="fake", casting=False)
         Showrunner(studio).start(Tier.STORYBOARD)
         studio.reload()
 

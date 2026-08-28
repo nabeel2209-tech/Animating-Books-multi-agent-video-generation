@@ -43,6 +43,7 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
             "charges": [Charge(node="ingest", unit="wall_seconds", amount=0.0)],
             "notices": [
                 f"images: {studio.image_status}",
+                f"faces:  {studio.face_status}",
                 f"segmented into {len(scenes)} scenes",
             ],
         }
@@ -107,6 +108,11 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
 
     def cast_visual(state: RunState) -> dict:
         """Lock one face per character before a single shot is rendered."""
+        if not studio.casting:
+            return {"notices": [
+                "visual casting skipped -- no identity conditioning available, "
+                "so a sheet could not agree with itself"
+            ]}
         agent = CastingAgent(
             studio.backends.image, studio.backends.face, studio.cache,
             candidates=max(4, studio.candidates),

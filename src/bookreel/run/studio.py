@@ -15,6 +15,7 @@ from ..bible.store import Bible
 from ..cache import AssetCache
 from ..providers.base import Backends
 from ..providers.fake import local_backends
+from ..providers.arcface import resolve_face_embedder
 from ..providers.comfy import DEFAULT_CHECKPOINT, resolve_image_backend
 from ..providers.ollama import DEFAULT_MODEL, resolve_llm
 from .gates import RetryPolicy
@@ -35,6 +36,8 @@ class Studio:
         image_backend: str = "auto",
         comfy_host: str | None = None,
         checkpoint: str = DEFAULT_CHECKPOINT,
+        face_backend: str = "auto",
+        casting: bool = True,
     ) -> None:
         self.run_dir = Path(run_dir)
         self.bible = Bible(self.run_dir / "bible")
@@ -59,7 +62,9 @@ class Studio:
         # A real image engine if one is running, the local placeholder renderer
         # otherwise. A missing engine makes the pictures worse; the pipeline,
         # its gates and its timings are unaffected.
+        self.casting = casting
         self.image_status = "local placeholder renderer"
+        self.face_status = "placeholder face model"
         if image_backend in ("auto", "comfy"):
             kwargs = {"host": comfy_host} if comfy_host else {}
             engine, reason = resolve_image_backend(checkpoint=checkpoint, **kwargs)
@@ -70,6 +75,19 @@ class Studio:
                 raise RuntimeError(f"--image-backend comfy was asked for but {reason}")
             else:
                 self.image_status = f"local placeholder renderer -- {reason}"
+
+        # A real embedder makes the identity gate mean something. The
+        # placeholder one reads identity out of PNG metadata that only the
+        # placeholder renderer writes, so it is useless against real images.
+        if face_backend in ("auto", "arcface"):
+            embedder, reason = resolve_face_embedder()
+            if embedder is not None:
+                self.backends.face = embedder
+                self.face_status = reason
+            elif face_backend == "arcface":
+                raise RuntimeError(f"--face-backend arcface was asked for but {reason}")
+            else:
+                self.face_status = f"placeholder face model -- {reason}"
 
     @property
     def checkpoint_path(self) -> Path:
