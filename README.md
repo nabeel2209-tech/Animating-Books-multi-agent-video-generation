@@ -166,17 +166,24 @@ Holding one character across three shots, ArcFace cosine, floor 0.55:
 | Setup | Shot-to-shot |
 |---|---|
 | Prompt only | **0.074** |
-| `style and composition` / `V only` | 0.433 |
-| **`linear` / `K+V`, weight 0.8** | **0.623** |
-| `linear` / `K+V`, weight 1.0 | 0.766 |
+| Adapter, `style and composition` / `V only` | 0.433 |
+| Adapter, `linear` / `K+V`, whole portrait | 0.623 |
+| **Adapter, `linear` / `K+V`, face crop** | **0.859** |
 
 Prompt-only scores 0.074 — barely above two *different* characters, which
 measure 0.030. Repeating a description does not produce the same person.
 
-Weight is 0.8 rather than 1.0 on purpose. Identity keeps improving past that,
-but the reference portrait's plain background starts replacing the scene, and a
-kitchen stops being a kitchen. Frames cost roughly twice as long with the
-adapter on: ~30s becomes ~55s at 1024x576 on an M4.
+Two settings did most of the work. `style and composition` transfers the *look*
+of the reference rather than the person in it, which is a different job;
+`linear` / `K+V` is what carries identity. And the reference is **cropped to the
+head**: given a whole portrait the adapter absorbs its backdrop too, so a
+reference shot against plain grey pulls that grey into every scene it steers. At
+weight 1.0 with an uncropped portrait, a kitchen loses its window and sink.
+Cropping fixed both problems at once — identity 0.62 to 0.86, and locations
+intact from close-up to wide.
+
+Frames cost roughly twice as long with the adapter on: ~30s becomes ~55s at
+1024x768 on an M4.
 
 ## The ladder
 

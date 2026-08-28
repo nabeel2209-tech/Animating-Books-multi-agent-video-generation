@@ -99,6 +99,47 @@ class ArcFaceEmbedder:
             vector = _normalise(list(largest.embedding))
         return [float(value) for value in vector]
 
+    def crop_face(
+        self, image: Path | str, out: Path | str, *, margin: float = 0.7
+    ) -> bool:
+        """Write a square crop around the largest face. False if there is none.
+
+        This is what an identity adapter should be conditioned on. Given a whole
+        portrait it also absorbs the backdrop, so a reference shot against plain
+        grey drags that grey into every scene it steers -- which is what stops a
+        kitchen from being a kitchen. Cropping to the head leaves the adapter
+        with the person and nothing else.
+
+        The margin widens the detector's box, which covers only the features,
+        until it holds the hair and jaw as well.
+        """
+        self.prepare()
+        import cv2
+
+        frame = cv2.imread(str(image))
+        if frame is None:
+            return False
+        faces = self._app.get(frame)
+        if not faces:
+            return False
+
+        largest = max(faces, key=lambda face: _box_area(face.bbox))
+        left, top, right, bottom = (float(value) for value in largest.bbox[:4])
+        centre_x, centre_y = (left + right) / 2, (top + bottom) / 2
+        half = max(right - left, bottom - top) * (1.0 + margin) / 2
+
+        height, width = frame.shape[:2]
+        # Keep the crop square and inside the frame, shrinking rather than
+        # padding so the adapter never sees invented pixels.
+        half = min(half, centre_x, centre_y, width - centre_x, height - centre_y)
+        if half < 24:
+            return False
+
+        x0, y0 = int(centre_x - half), int(centre_y - half)
+        x1, y1 = int(centre_x + half), int(centre_y + half)
+        Path(out).parent.mkdir(parents=True, exist_ok=True)
+        return bool(cv2.imwrite(str(out), frame[y0:y1, x0:x1]))
+
     def similarity(self, a: Sequence[float], b: Sequence[float]) -> float:
         """Cosine similarity. Zero when either side has no face."""
         if not a or not b:

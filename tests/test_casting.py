@@ -186,3 +186,44 @@ class TestTheGateUsesTheCastFace:
             "sh1", Candidate(path="missing.png"), {"character_id": "nobody"}
         )
         assert report.passed, "no reference means nothing to be inconsistent with"
+
+
+class TestTheAdapterReferenceIsCropped:
+    """A whole portrait drags its backdrop into every scene it steers."""
+
+    class CroppingFace(FakeFace):
+        def __init__(self):
+            self.crops = []
+
+        def crop_face(self, image, out, *, margin=0.7):
+            from PIL import Image
+
+            self.crops.append(str(image))
+            with Image.open(image) as handle:
+                handle.crop((0, 0, handle.width // 2, handle.height // 2)).save(out)
+            return True
+
+    def test_the_stored_reference_is_the_crop(self, bible, tmp_path):
+        face = self.CroppingFace()
+        agent = CastingAgent(FakeImage(), face, AssetCache(tmp_path / "cache"), candidates=4)
+        agent.run(bible)
+
+        assert face.crops, "the chosen portrait should have been cropped"
+        reference = bible.get(Character, "elena").visual.reference_image
+        assert reference and "cast.crop" not in reference  # stored as a cache object
+        assert Path(reference).exists()
+
+    def test_an_uncroppable_face_falls_back_to_the_portrait(self, bible, tmp_path):
+        class NoFace(FakeFace):
+            def crop_face(self, image, out, *, margin=0.7):
+                return False
+
+        agent = CastingAgent(FakeImage(), NoFace(), AssetCache(tmp_path / "cache"), candidates=4)
+        agent.run(bible)
+        reference = bible.get(Character, "elena").visual.reference_image
+        assert reference and Path(reference).exists()
+
+    def test_a_backend_that_cannot_crop_still_casts(self, bible, tmp_path):
+        agent = CastingAgent(FakeImage(), FakeFace(), AssetCache(tmp_path / "cache"), candidates=4)
+        result = agent.run(bible)
+        assert result["cast"], "cropping is an improvement, not a requirement"
