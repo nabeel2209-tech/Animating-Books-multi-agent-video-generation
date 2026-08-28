@@ -132,7 +132,13 @@ class CastingAgent:
             return CastingResult(character.id, note="no portrait could be generated")
 
         chosen, spread = self._medoid(portraits)
-        sheet = self._turnaround(bible, character, style, appearance, chosen, attempt)
+        # Crop before the sheet, not after: the sheet is generated *conditioned
+        # on* this crop, which is what makes six views one person rather than
+        # six siblings. Casting bootstraps identity out of a single choice.
+        conditioning = self._face_crop(bible, character, chosen)
+        sheet = self._turnaround(
+            bible, character, style, appearance, chosen, attempt, reference=conditioning
+        )
         if not sheet:
             return CastingResult(character.id, portrait=chosen, note="turnaround failed")
 
@@ -146,7 +152,6 @@ class CastingAgent:
 
         reference = _mean_vector([self.face.embed(Path(path)) for path in kept])
         path = self._store_embedding(bible, character, reference, cohesion)
-        conditioning = self._face_crop(bible, character, chosen)
         note = f"candidate spread {spread:.2f}"
         if dropped:
             note += f", {len(dropped)} view(s) discarded as off-model"
@@ -253,24 +258,30 @@ class CastingAgent:
         best = max(range(len(scores)), key=scores.__getitem__)
         return paths[best], max(scores) - min(scores)
 
-    def _turnaround(self, bible, character, style, appearance: str, portrait: str, attempt: int = 1) -> list[str]:
+    def _turnaround(
+        self, bible, character, style, appearance: str, portrait: str,
+        attempt: int = 1, reference: str | None = None,
+    ) -> list[str]:
+        """Render the sheet with every view conditioned on the chosen face."""
         sheet = []
         for view, description in self.views:
             seed = _seed(character.id, view, attempt)
             entry = self.cache.produce(
                 kind="cast.sheet",
                 deps={"character": _appearance_hash(character), "style": _style_hash(style),
-                      "portrait": Path(portrait).name},
+                      "portrait": Path(portrait).name,
+                      "reference": Path(reference).name if reference else ""},
                 params={"view": view, "seed": seed, "attempt": attempt},
                 ext=".png",
                 build=lambda path, d=description, s=seed: self.image.generate(
                     ImageRequest(
                         prompt=f"{character.name}. {appearance}. {d}. {SHEET_STYLE}",
                         style=style,
-                        identities=[IdentityRef(character_id=character.id, appearance=appearance)],
-                        # Every sheet image is conditioned on the chosen face, so
-                        # the sheet describes one person rather than six.
-                        init_image=portrait, init_denoise=0.45, seed=s,
+                        identities=[IdentityRef(
+                            character_id=character.id, appearance=appearance,
+                            reference_image=reference,
+                        )],
+                        seed=s,
                     ),
                     path,
                 ).meta,

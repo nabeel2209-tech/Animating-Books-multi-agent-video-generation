@@ -41,6 +41,8 @@ the run instead.
 | `agents/refine.py` | Lore Keeper, Screenwriter, Director — local-model passes |
 | `agents/casting.py` | Visual casting: turnaround sheets and the reference face |
 | `providers/comfy.py` | Local image generation through ComfyUI |
+| `providers/piper.py` | Local speech; the VCTK bank is 109 selectable voices |
+| `providers/arcface.py` | Face embeddings, so identity is scored not assumed |
 | `providers/ollama.py` | Local model over Ollama; no paid API anywhere |
 | `editor.py` | ffmpeg mux: normalised shots, real transitions, subtitles |
 | `run/state.py` | Graph state, budget ledger, gate reports |
@@ -184,6 +186,22 @@ intact from close-up to wide.
 
 Frames cost roughly twice as long with the adapter on: ~30s becomes ~55s at
 1024x768 on an M4.
+
+## Local speech
+
+Piper, on onnxruntime rather than torch, so it costs no heavy dependency. The
+multi-speaker VCTK model *is* the casting bank the design asks for: 109 voices
+addressed by id, chosen once per character and then fixed in the bible. The
+narrator is deliberately a different model, because a narrator who shares a
+timbre with someone in the room sounds like they are in it.
+
+```
+python -m piper.download_voices en_GB-vctk-medium en_GB-cori-high
+```
+
+Synthesis is fast enough not to matter: 11 seconds of speech in 2.3 seconds.
+Duration is always read back off the written file, never estimated, because shot
+lengths are cut to it.
 
 ## The ladder
 

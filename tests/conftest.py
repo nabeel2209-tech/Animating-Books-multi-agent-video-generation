@@ -31,6 +31,8 @@ def no_live_backends():
                    refuse("local image engine disabled in tests")),
         mock.patch("bookreel.run.studio.resolve_face_embedder",
                    refuse("face model disabled in tests")),
+        mock.patch("bookreel.run.studio.resolve_speech",
+                   refuse("speech model disabled in tests")),
     ]
     for patch in patches:
         patch.start()

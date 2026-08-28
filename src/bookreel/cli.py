@@ -140,6 +140,7 @@ def _studio(args) -> Studio:
         comfy_host=getattr(args, "comfy_host", None),
         checkpoint=getattr(args, "checkpoint", DEFAULT_CHECKPOINT),
         face_backend=getattr(args, "face_backend", "auto"),
+        speech_backend=getattr(args, "speech_backend", "auto"),
         casting=not getattr(args, "no_casting", False),
     )
 
@@ -360,6 +361,8 @@ def build_parser() -> argparse.ArgumentParser:
         sub_parser.add_argument("--checkpoint", default=DEFAULT_CHECKPOINT)
         sub_parser.add_argument(
             "--face-backend", choices=["auto", "arcface", "fake"], default="auto")
+        sub_parser.add_argument(
+            "--speech-backend", choices=["auto", "piper", "fake"], default="auto")
         sub_parser.add_argument(
             "--no-casting", action="store_true",
             help="skip visual casting (use until identity conditioning is wired)")

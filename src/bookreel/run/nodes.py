@@ -28,7 +28,9 @@ from .studio import Studio
 
 # A small bank so every character gets a distinct, stable timbre.
 VOICE_BANK = ["vctk_p225", "vctk_p226", "vctk_p227", "vctk_p228", "vctk_p229", "vctk_p230"]
-NARRATOR_VOICE = "vctk_p376"
+# Deliberately not from the cast bank: the narrator is not a character in the
+# room, and sharing a timbre with one makes the film sound like they are.
+NARRATOR_VOICE = "narrator"
 
 
 def make_nodes(studio: Studio) -> dict[str, Any]:
@@ -44,6 +46,7 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
             "notices": [
                 f"images: {studio.image_status}",
                 f"faces:  {studio.face_status}",
+                f"speech: {studio.speech_status}",
                 f"segmented into {len(scenes)} scenes",
             ],
         }

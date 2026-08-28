@@ -18,6 +18,7 @@ from ..providers.fake import local_backends
 from ..providers.arcface import resolve_face_embedder
 from ..providers.comfy import DEFAULT_CHECKPOINT, resolve_image_backend
 from ..providers.ollama import DEFAULT_MODEL, resolve_llm
+from ..providers.piper import resolve_speech
 from .gates import RetryPolicy
 from .state import Budget, Charge
 
@@ -37,6 +38,7 @@ class Studio:
         comfy_host: str | None = None,
         checkpoint: str = DEFAULT_CHECKPOINT,
         face_backend: str = "auto",
+        speech_backend: str = "auto",
         casting: bool = True,
     ) -> None:
         self.run_dir = Path(run_dir)
@@ -65,6 +67,7 @@ class Studio:
         self.casting = casting
         self.image_status = "local placeholder renderer"
         self.face_status = "placeholder face model"
+        self.speech_status = "placeholder tone generator"
         if image_backend in ("auto", "comfy"):
             kwargs = {"host": comfy_host} if comfy_host else {}
             engine, reason = resolve_image_backend(checkpoint=checkpoint, **kwargs)
@@ -88,6 +91,19 @@ class Studio:
                 raise RuntimeError(f"--face-backend arcface was asked for but {reason}")
             else:
                 self.face_status = f"placeholder face model -- {reason}"
+
+        # Without this the film has no voice at all: the placeholder writes a
+        # tone of the right length, so every duration and cue is correct and
+        # nothing is actually said.
+        if speech_backend in ("auto", "piper"):
+            voice, reason = resolve_speech()
+            if voice is not None:
+                self.backends.speech = voice
+                self.speech_status = reason
+            elif speech_backend == "piper":
+                raise RuntimeError(f"--speech-backend piper was asked for but {reason}")
+            else:
+                self.speech_status = f"placeholder tone generator -- {reason}"
 
     @property
     def checkpoint_path(self) -> Path:
