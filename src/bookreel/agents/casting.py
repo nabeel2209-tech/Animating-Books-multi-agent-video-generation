@@ -72,7 +72,7 @@ class CastingAgent:
         cache: AssetCache,
         *,
         candidates: int = 6,
-        cohesion_floor: float = 0.70,
+        cohesion_floor: float = 0.45,
         attempts: int = 2,
         views: Sequence[tuple[str, str]] = TURNAROUND_VIEWS,
     ) -> None:
@@ -82,6 +82,18 @@ class CastingAgent:
         self.candidates = candidates
         # How alike the sheet's own faces must be. A sheet that disagrees with
         # itself cannot be a reference for anything.
+        # 0.45, not the 0.70 this started at. That figure was calibrated
+        # against the placeholder backend, whose "sheet" was six near-identical
+        # panels. Real ArcFace over a genuine turnaround scores far lower,
+        # because a profile and a front view of one person legitimately differ:
+        # on the first real run Elena scraped 0.70 only after outlier views were
+        # pruned, and two of three characters failed to lock at all.
+        #
+        # What the floor has to do is separate one person from two. Measured on
+        # this corpus, two different characters score about 0.27, and the same
+        # character across shots with the adapter scores 0.86. 0.45 sits clear
+        # of the first without demanding the second from a sheet that is
+        # deliberately full of different angles.
         self.cohesion_floor = cohesion_floor
         self.attempts = attempts
         self.views = tuple(views)

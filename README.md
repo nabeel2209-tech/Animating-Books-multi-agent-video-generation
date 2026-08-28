@@ -235,6 +235,34 @@ These are load-bearing. Tests assert each one.
 
 ## Next step
 
+Run `runs/v2` again. Speech and the LLM passes are already cached, so they cost
+nothing; casting and keyframes re-run:
+
+```
+rm -rf runs/v2/bible && bookreel ingest corpus/lamplighter.txt --out runs/v2
+bookreel style runs/v2 --preset lightning --size 1024x576
+bookreel run runs/v2 --tier final --candidates 1
+```
+
+Expect roughly 75 minutes. Watch two things: whether all three characters lock
+this time, and how many renders casting spends getting there — the first attempt
+burned 50 images to lock one face.
+
+### Known rough edges
+
+**ComfyUI thrashes models.** SDXL, CLIP-ViT-H and the IPAdapter do not all stay
+resident in 16 GB, so a job whose configuration differs from the last one pays a
+reload. Adapter frames cost ~58s against ~40s without, and some of that gap is
+reloading rather than diffusing. Scenes render in parallel, which interleaves
+adapter and non-adapter work and makes the switching worse; ordering shots so
+the two batch together would help.
+
+**Time estimates have been consistently optimistic** because they counted
+diffusion only. A full run is LLM passes, speech, casting, keyframes, clips and
+the mux — on the first real attempt that was 3h20m against a 90-minute estimate.
+
+## Previously the next step
+
 Install ComfyUI + SDXL (see above), then `bookreel doctor` to confirm, then:
 
 ```

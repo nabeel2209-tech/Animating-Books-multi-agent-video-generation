@@ -227,3 +227,18 @@ class TestTheAdapterReferenceIsCropped:
         agent = CastingAgent(FakeImage(), FakeFace(), AssetCache(tmp_path / "cache"), candidates=4)
         result = agent.run(bible)
         assert result["cast"], "cropping is an improvement, not a requirement"
+
+
+class TestTheCohesionFloorSeparatesPeople:
+    """The floor's job is to tell one person from two, not to demand identity
+    between a profile and a front view of the same face."""
+
+    def test_the_default_clears_the_cross_identity_level(self, tmp_path):
+        agent = CastingAgent(FakeImage(), FakeFace(), AssetCache(tmp_path / "c"))
+        # Two different characters measured ~0.27 on the test corpus.
+        assert agent.cohesion_floor > 0.30
+
+    def test_the_default_does_not_demand_frontal_only_similarity(self, tmp_path):
+        agent = CastingAgent(FakeImage(), FakeFace(), AssetCache(tmp_path / "c"))
+        # A real turnaround spans angles; 0.70 rejected two of three characters.
+        assert agent.cohesion_floor < 0.60
