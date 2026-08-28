@@ -280,6 +280,7 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
                     lora_path=character.visual.lora_path,
                     lora_weight=character.visual.lora_weight,
                     face_embedding=character.visual.face_embedding,
+                    reference_image=character.visual.reference_image,
                     appearance=character.canon.to_prompt(),
                 ))
 

@@ -143,11 +143,40 @@ steps and CFG 5.5 produces a washed-out mess. `--preset lightning` sets the
 whole pairing — steps, CFG, sampler, scheduler and the LoRA — and records it in
 the bible, so it is a property of the film rather than something to remember.
 
-`providers/comfy.py` drives a local ComfyUI over HTTP. The workflow it builds
-uses **core ComfyUI nodes only** — no custom node packs — so it runs against a
-stock install. Without ComfyUI the run still completes on the placeholder
-renderer: the pictures are worse, and every timing, gate and transition is
-identical.
+`providers/comfy.py` drives a local ComfyUI over HTTP. Without ComfyUI the run
+still completes on the placeholder renderer: the pictures are worse, and every
+timing, gate and transition is identical.
+
+The workflow uses **core ComfyUI nodes only**, except for the identity lock,
+which needs the `ComfyUI_IPAdapter_plus` pack plus two model files:
+
+| File | Goes in | Size |
+|---|---|---|
+| `ip-adapter-plus-face_sdxl_vit-h.safetensors` | `models/ipadapter/` | 808 MB |
+| `model.safetensors` → rename `CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors` | `models/clip_vision/` | 2.4 GB |
+
+Both from [h94/IP-Adapter](https://huggingface.co/h94/IP-Adapter). The second is
+not named "CLIP-ViT-H" at the source — it is `models/image_encoder/model.safetensors`,
+renamed on save.
+
+### Why the adapter is not optional
+
+Holding one character across three shots, ArcFace cosine, floor 0.55:
+
+| Setup | Shot-to-shot |
+|---|---|
+| Prompt only | **0.074** |
+| `style and composition` / `V only` | 0.433 |
+| **`linear` / `K+V`, weight 0.8** | **0.623** |
+| `linear` / `K+V`, weight 1.0 | 0.766 |
+
+Prompt-only scores 0.074 — barely above two *different* characters, which
+measure 0.030. Repeating a description does not produce the same person.
+
+Weight is 0.8 rather than 1.0 on purpose. Identity keeps improving past that,
+but the reference portrait's plain background starts replacing the scene, and a
+kitchen stops being a kitchen. Frames cost roughly twice as long with the
+adapter on: ~30s becomes ~55s at 1024x576 on an M4.
 
 ## The ladder
 

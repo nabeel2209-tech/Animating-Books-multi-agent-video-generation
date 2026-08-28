@@ -98,6 +98,7 @@ class CastingAgent:
             if not result.passed:
                 continue
             character.visual.reference_sheet = str(Path(result.sheet[0]).parent) if result.sheet else None
+            character.visual.reference_image = result.portrait
             character.visual.face_embedding = result.embedding_path
             bible.put(
                 character, by=self.name,

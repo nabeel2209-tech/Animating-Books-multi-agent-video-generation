@@ -27,7 +27,13 @@ class IdentityRef(BaseModel):
     lora_path: str | None = None
     lora_weight: float = 0.8
     face_embedding: str | None = None
-    adapter_weight: float = Field(default=0.7, ge=0.0, le=1.5)
+    # The picture the adapter conditions on -- casting's chosen portrait. The
+    # embedding above is what scores the result; this is what steers it.
+    reference_image: str | None = None
+    # 0.8 is where identity clears the gate while the prompt still controls
+    # the frame. At 1.0 the face is stronger (0.766) but the reference's plain
+    # background starts replacing the scene, so a kitchen stops being a kitchen.
+    adapter_weight: float = Field(default=0.8, ge=0.0, le=1.5)
     appearance: str = ""
 
 

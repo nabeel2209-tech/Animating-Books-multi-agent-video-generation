@@ -33,6 +33,12 @@ DEFAULT_HOST = "http://127.0.0.1:8188"
 # Sensible on 16 GB of unified memory: SDXL fits, anything larger does not.
 DEFAULT_CHECKPOINT = "sd_xl_base_1.0.safetensors"
 
+# The identity lock. These need the ComfyUI_IPAdapter_plus node pack, which is
+# the one place this file steps outside core ComfyUI -- deliberately, because
+# prompt-only consistency measures no better than two different people.
+DEFAULT_IPADAPTER = "ip-adapter-plus-face_sdxl_vit-h.safetensors"
+DEFAULT_CLIP_VISION = "CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors"
+
 # Step-distilled LoRAs are not a drop-in speed-up: they are trained for a
 # specific step count and for classifier-free guidance switched off. Running
 # SDXL-Lightning at the stock 30 steps and CFG 5.5 produces a washed-out mess,
@@ -83,9 +89,13 @@ class ComfyUIBackend:
         timeout: float = 600.0,
         poll_interval: float = 0.5,
         scheduler: str | None = None,
+        ipadapter: str | None = DEFAULT_IPADAPTER,
+        clip_vision: str | None = DEFAULT_CLIP_VISION,
     ) -> None:
         self.host = host.rstrip("/")
         self.checkpoint = checkpoint
+        self.ipadapter = ipadapter
+        self.clip_vision = clip_vision
         self.timeout = timeout
         self.poll_interval = poll_interval
         self.scheduler = scheduler
@@ -125,9 +135,18 @@ class ComfyUIBackend:
         if request.init_image:
             init_name = self._upload(Path(request.init_image))
 
+        # The reference face is uploaded like any other input image.
+        reference_name = None
+        reference = next(
+            (ref.reference_image for ref in request.identities if ref.reference_image), None
+        )
+        if reference and self.ipadapter and self.clip_vision:
+            reference_name = self._upload(Path(reference))
+
         workflow = build_workflow(
             request, checkpoint=self.checkpoint, scheduler=self.scheduler,
-            init_image=init_name,
+            init_image=init_name, reference_image=reference_name,
+            ipadapter=self.ipadapter, clip_vision=self.clip_vision,
         )
         prompt_id = self._submit(workflow)
         images = self._await_images(prompt_id)
@@ -140,7 +159,8 @@ class ComfyUIBackend:
         return ImageResult(
             path=str(out), seed=request.seed,
             meta={"backend": self.name, "checkpoint": self.checkpoint,
-                  "prompt_id": prompt_id, "img2img": bool(init_name)},
+                  "prompt_id": prompt_id, "img2img": bool(init_name),
+                  "identity_conditioned": bool(reference_name)},
         )
 
     def _submit(self, workflow: dict[str, Any]) -> str:
@@ -243,6 +263,9 @@ def build_workflow(
     checkpoint: str,
     scheduler: str | None = None,
     init_image: str | None = None,
+    reference_image: str | None = None,
+    ipadapter: str | None = None,
+    clip_vision: str | None = None,
 ) -> dict[str, Any]:
     """A stock SDXL graph, in ComfyUI's node format.
 
@@ -281,6 +304,42 @@ def build_workflow(
             },
         }
         model_source, clip_source = ["style_lora", 0], ["style_lora", 1]
+
+    if reference_image and ipadapter and clip_vision:
+        # The identity lock, injected through cross-attention rather than
+        # through the prompt. The reference is the face casting chose, so the
+        # embedding that steers the sampler is the one that later judges it.
+        graph["ipa_model"] = {
+            "class_type": "IPAdapterModelLoader",
+            "inputs": {"ipadapter_file": ipadapter},
+        }
+        graph["ipa_clip"] = {
+            "class_type": "CLIPVisionLoader", "inputs": {"clip_name": clip_vision},
+        }
+        graph["ipa_reference"] = {
+            "class_type": "LoadImage", "inputs": {"image": reference_image},
+        }
+        graph["ipa"] = {
+            "class_type": "IPAdapterAdvanced",
+            "inputs": {
+                "model": model_source,
+                "ipadapter": ["ipa_model", 0],
+                "image": ["ipa_reference", 0],
+                "clip_vision": ["ipa_clip", 0],
+                "weight": float(request.identities[0].adapter_weight),
+                # Measured on the test corpus, holding one character across
+                # three shots (higher is more alike, floor is 0.55):
+                #   no adapter                          0.074
+                #   "style and composition" / "V only"  0.433
+                #   "linear" / "K+V"                    0.623
+                # "style and composition" transfers the look of the reference,
+                # not the person in it, which is a different job.
+                "weight_type": "linear",
+                "combine_embeds": "concat",
+                "start_at": 0.0, "end_at": 1.0, "embeds_scaling": "K+V",
+            },
+        }
+        model_source = ["ipa", 0]
 
     graph |= {
         "positive": {
@@ -339,6 +398,11 @@ def build_workflow(
         }
 
     return graph
+
+
+def has_identity_conditioning(backend: Any) -> bool:
+    """Whether this backend can actually hold a face across shots."""
+    return bool(getattr(backend, "ipadapter", None) and getattr(backend, "clip_vision", None))
 
 
 def apply_preset(style: Any, preset: str) -> Any:

@@ -214,6 +214,9 @@ class VisualLock(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reference_sheet: str | None = None   # dir of turnaround images
+    # The single image the adapter conditions on. `face_embedding` scores the
+    # result; this steers it.
+    reference_image: str | None = None
     lora_path: str | None = None
     lora_weight: float = Field(default=0.8, ge=0.0, le=1.5)
     face_embedding: str | None = None    # .npy, mean over the sheet
@@ -221,7 +224,7 @@ class VisualLock(BaseModel):
 
     @property
     def is_locked(self) -> bool:
-        return bool(self.face_embedding or self.lora_path)
+        return bool(self.face_embedding or self.lora_path or self.reference_image)
 
 
 class VoiceLock(BaseModel):

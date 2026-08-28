@@ -326,3 +326,57 @@ class TestPresets:
 
         with pytest.raises(KeyError, match="unknown preset"):
             apply_preset(StyleLock(), "turbo9000")
+
+
+class TestIdentityConditioning:
+    """The one place this file leaves core ComfyUI, and why."""
+
+    def _graph(self, weight=0.8):
+        from bookreel.providers.comfy import DEFAULT_CLIP_VISION, DEFAULT_IPADAPTER
+        from bookreel.providers.base import IdentityRef
+
+        return build_workflow(
+            ImageRequest(
+                prompt="MCU Elena", style=STYLE, seed=1,
+                identities=[IdentityRef(character_id="elena",
+                                        reference_image="/tmp/ref.png",
+                                        adapter_weight=weight)],
+            ),
+            checkpoint="c.safetensors", reference_image="ref.png",
+            ipadapter=DEFAULT_IPADAPTER, clip_vision=DEFAULT_CLIP_VISION,
+        )
+
+    def test_the_adapter_sits_between_the_lora_and_the_sampler(self):
+        graph = self._graph()
+        assert graph["sampler"]["inputs"]["model"] == ["ipa", 0]
+        assert graph["ipa"]["inputs"]["model"] == ["loader", 0]
+
+    def test_it_conditions_on_the_reference_face(self):
+        graph = self._graph()
+        assert graph["ipa_reference"]["inputs"]["image"] == "ref.png"
+        assert graph["ipa"]["inputs"]["image"] == ["ipa_reference", 0]
+
+    def test_the_measured_settings_are_the_ones_used(self):
+        """'style and composition' transfers the look, not the person."""
+        inputs = self._graph()["ipa"]["inputs"]
+        assert inputs["weight_type"] == "linear"
+        assert inputs["embeds_scaling"] == "K+V"
+
+    def test_the_adapter_weight_comes_from_the_character(self):
+        assert self._graph(weight=1.0)["ipa"]["inputs"]["weight"] == 1.0
+
+    def test_no_reference_means_no_adapter_and_core_nodes_only(self):
+        graph = build_workflow(
+            ImageRequest(prompt="x", style=STYLE, seed=1), checkpoint="c.safetensors"
+        )
+        assert "ipa" not in graph
+        used = {node["class_type"] for node in graph.values()}
+        assert used <= TestWorkflow.CORE_NODES
+
+    def test_a_backend_without_the_models_does_not_pretend(self):
+        from bookreel.providers.comfy import ComfyUIBackend, has_identity_conditioning
+
+        assert has_identity_conditioning(ComfyUIBackend())
+        assert not has_identity_conditioning(
+            ComfyUIBackend(ipadapter=None, clip_vision=None)
+        )
