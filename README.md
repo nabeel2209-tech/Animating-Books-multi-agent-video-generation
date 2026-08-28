@@ -125,9 +125,23 @@ embedding both conditions the sampler and judges the result.
 ## Local image generation
 
 ```
-bookreel doctor                     # what is installed, and what each gap costs
-bookreel run runs/x --image-backend comfy
+bookreel doctor                          # what is installed, and what each gap costs
+bookreel style runs/x --preset lightning # sampler settings the LoRA requires
+bookreel run runs/x --image-backend comfy --candidates 3
 ```
+
+Model files go in two different places:
+
+| File | Goes in |
+|---|---|
+| `sd_xl_base_1.0.safetensors` | `ComfyUI/models/checkpoints/` |
+| `sdxl_lightning_4step_lora.safetensors` | `ComfyUI/models/loras/` |
+
+A step-distilled LoRA is not a drop-in speed-up: SDXL-Lightning is trained for
+4 steps with classifier-free guidance **off**, and running it at the stock 30
+steps and CFG 5.5 produces a washed-out mess. `--preset lightning` sets the
+whole pairing — steps, CFG, sampler, scheduler and the LoRA — and records it in
+the bible, so it is a property of the film rather than something to remember.
 
 `providers/comfy.py` drives a local ComfyUI over HTTP. The workflow it builds
 uses **core ComfyUI nodes only** — no custom node packs — so it runs against a

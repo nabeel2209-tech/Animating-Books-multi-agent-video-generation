@@ -258,3 +258,71 @@ class TestFailureModes:
             _backend(stub, timeout=0.3).generate(
                 ImageRequest(prompt="x", style=STYLE, seed=1), tmp_path / "a.png"
             )
+
+
+class TestStyleLoRA:
+    """A step-distilled LoRA is useless if the graph never loads it."""
+
+    def test_no_lora_means_no_lora_node(self):
+        graph = build_workflow(
+            ImageRequest(prompt="x", style=STYLE, seed=1), checkpoint="c.safetensors"
+        )
+        assert "style_lora" not in graph
+        assert graph["sampler"]["inputs"]["model"] == ["loader", 0]
+
+    def test_a_style_lora_is_loaded_and_wired_through(self):
+        from bookreel.providers.comfy import apply_preset
+
+        style = apply_preset(StyleLock(width=512, height=288), "lightning")
+        graph = build_workflow(
+            ImageRequest(prompt="x", style=style, seed=1), checkpoint="c.safetensors"
+        )
+        assert graph["style_lora"]["class_type"] == "LoraLoader"
+        assert graph["style_lora"]["inputs"]["lora_name"].endswith(".safetensors")
+        # Both the sampler and the text encoders must read through the LoRA.
+        assert graph["sampler"]["inputs"]["model"] == ["style_lora", 0]
+        assert graph["positive"]["inputs"]["clip"] == ["style_lora", 1]
+        assert graph["negative"]["inputs"]["clip"] == ["style_lora", 1]
+
+    def test_the_lora_node_is_still_a_core_node(self):
+        from bookreel.providers.comfy import apply_preset
+
+        style = apply_preset(StyleLock(width=512, height=288), "lightning")
+        graph = build_workflow(
+            ImageRequest(prompt="x", style=style, seed=1), checkpoint="c.safetensors"
+        )
+        assert graph["style_lora"]["class_type"] in TestWorkflow.CORE_NODES | {"LoraLoader"}
+
+
+class TestPresets:
+    def test_lightning_sets_the_settings_it_needs(self):
+        from bookreel.providers.comfy import apply_preset
+
+        style = apply_preset(StyleLock(), "lightning")
+        assert style.steps == 4
+        assert style.cfg == 1.0, "guidance must be off for a distilled LoRA"
+        assert style.sampler == "euler"
+        assert style.scheduler == "sgm_uniform"
+        assert style.lora_path
+
+    def test_sdxl_clears_the_lora_again(self):
+        from bookreel.providers.comfy import apply_preset
+
+        style = apply_preset(apply_preset(StyleLock(), "lightning"), "sdxl")
+        assert style.lora_path is None
+        assert style.cfg == 5.5 and style.steps == 30
+
+    def test_the_scheduler_comes_from_the_lock(self):
+        from bookreel.providers.comfy import apply_preset
+
+        style = apply_preset(StyleLock(width=512, height=288), "lightning")
+        graph = build_workflow(
+            ImageRequest(prompt="x", style=style, seed=1), checkpoint="c.safetensors"
+        )
+        assert graph["sampler"]["inputs"]["scheduler"] == "sgm_uniform"
+
+    def test_an_unknown_preset_is_refused(self):
+        from bookreel.providers.comfy import apply_preset
+
+        with pytest.raises(KeyError, match="unknown preset"):
+            apply_preset(StyleLock(), "turbo9000")

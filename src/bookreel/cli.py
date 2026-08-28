@@ -14,7 +14,9 @@ from .agents import Librarian
 from .bible import Bible, Character, Line, Location, Scene, Shot
 from .cache import AssetCache
 from .editor import Editor, FFmpegError, ffmpeg_available
-from .providers.comfy import DEFAULT_CHECKPOINT, ComfyUIBackend
+from .providers.comfy import (
+    DEFAULT_CHECKPOINT, STYLE_PRESETS, ComfyUIBackend, apply_preset,
+)
 from .providers.ollama import DEFAULT_MODEL, OllamaLLM
 from .run import Budget, Showrunner, Studio, Tier
 
@@ -224,6 +226,39 @@ def cmd_cut(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_style(args: argparse.Namespace) -> int:
+    """Set the style lock: one sampler, one look, for the whole film."""
+    bible_dir, _ = _run_paths(Path(args.run))
+    if not bible_dir.exists():
+        print(f"no bible at {bible_dir}", file=sys.stderr)
+        return 1
+
+    bible = Bible(bible_dir)
+    meta = bible.meta
+    if args.preset:
+        apply_preset(meta.style, args.preset)
+    if args.look:
+        meta.style.look = args.look
+    if args.lora is not None:
+        meta.style.lora_path = args.lora or None
+    if args.size:
+        try:
+            width, height = (int(part) for part in args.size.lower().split("x"))
+        except ValueError:
+            print(f"--size wants WIDTHxHEIGHT, got {args.size!r}", file=sys.stderr)
+            return 1
+        meta.style.width, meta.style.height = width, height
+
+    bible.put(meta, by="human", reason=f"style lock set ({args.preset or 'manual'})")
+    style = bible.meta.style
+    print(f"\n  {style.width}x{style.height} @ {style.fps}fps")
+    print(f"  sampler    {style.sampler} / {style.scheduler}, {style.steps} steps, cfg {style.cfg}")
+    print(f"  lora       {style.lora_path or '-'} @ {style.lora_weight}")
+    print(f"  look       {style.look}")
+    print(f"  negative   {style.negative_prompt[:66]}...\n")
+    return 0
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     """Report what is installed and what each missing piece costs you."""
     print()
@@ -274,6 +309,15 @@ def build_parser() -> argparse.ArgumentParser:
     history.add_argument("--id")
     history.add_argument("--limit", type=int, default=40)
     history.set_defaults(func=cmd_history)
+
+    style = sub.add_parser("style", help="set the style lock for a run")
+    style.add_argument("run")
+    style.add_argument("--preset", choices=sorted(STYLE_PRESETS),
+                       help="sampler settings a checkpoint or step-distilled LoRA needs")
+    style.add_argument("--look", help="the one look, e.g. 'photoreal, 35mm anamorphic'")
+    style.add_argument("--lora", help="style LoRA filename, or '' to clear")
+    style.add_argument("--size", help="WIDTHxHEIGHT, e.g. 1344x768")
+    style.set_defaults(func=cmd_style)
 
     doctor = sub.add_parser("doctor", help="check which local engines are available")
     doctor.add_argument("--model", default=DEFAULT_MODEL)

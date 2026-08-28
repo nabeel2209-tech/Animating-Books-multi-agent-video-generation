@@ -33,6 +33,28 @@ DEFAULT_HOST = "http://127.0.0.1:8188"
 # Sensible on 16 GB of unified memory: SDXL fits, anything larger does not.
 DEFAULT_CHECKPOINT = "sd_xl_base_1.0.safetensors"
 
+# Step-distilled LoRAs are not a drop-in speed-up: they are trained for a
+# specific step count and for classifier-free guidance switched off. Running
+# SDXL-Lightning at the stock 30 steps and CFG 5.5 produces a washed-out mess,
+# so the settings travel with the choice of LoRA rather than being left to
+# whoever remembers.
+STYLE_PRESETS: dict[str, dict[str, Any]] = {
+    "sdxl": {
+        "steps": 30, "cfg": 5.5, "sampler": "dpmpp_2m_sde",
+        "scheduler": "karras", "lora_path": None, "lora_weight": 0.0,
+    },
+    "lightning": {
+        "steps": 4, "cfg": 1.0, "sampler": "euler",
+        "scheduler": "sgm_uniform",
+        "lora_path": "sdxl_lightning_4step_lora.safetensors", "lora_weight": 1.0,
+    },
+    "lightning8": {
+        "steps": 8, "cfg": 1.0, "sampler": "euler",
+        "scheduler": "sgm_uniform",
+        "lora_path": "sdxl_lightning_8step_lora.safetensors", "lora_weight": 1.0,
+    },
+}
+
 
 @dataclass
 class Availability:
@@ -60,7 +82,7 @@ class ComfyUIBackend:
         checkpoint: str = DEFAULT_CHECKPOINT,
         timeout: float = 600.0,
         poll_interval: float = 0.5,
-        scheduler: str = "karras",
+        scheduler: str | None = None,
     ) -> None:
         self.host = host.rstrip("/")
         self.checkpoint = checkpoint
@@ -219,7 +241,7 @@ def build_workflow(
     request: ImageRequest,
     *,
     checkpoint: str,
-    scheduler: str = "karras",
+    scheduler: str | None = None,
     init_image: str | None = None,
 ) -> dict[str, Any]:
     """A stock SDXL graph, in ComfyUI's node format.
@@ -234,26 +256,49 @@ def build_workflow(
         part for part in (request.prompt.strip(), style.look.strip()) if part
     )
 
+    # The style LoRA sits between the checkpoint and everything downstream, so
+    # model and CLIP are taken from it when there is one. This is the same slot
+    # a step-distilled LoRA occupies: global, fixed, never varied per shot.
+    model_source: list[Any] = ["loader", 0]
+    clip_source: list[Any] = ["loader", 1]
+
     graph: dict[str, Any] = {
         "loader": {
             "class_type": "CheckpointLoaderSimple",
             "inputs": {"ckpt_name": checkpoint},
         },
+    }
+
+    if style.lora_path:
+        graph["style_lora"] = {
+            "class_type": "LoraLoader",
+            "inputs": {
+                "lora_name": style.lora_path,
+                "strength_model": style.lora_weight,
+                "strength_clip": style.lora_weight,
+                "model": ["loader", 0],
+                "clip": ["loader", 1],
+            },
+        }
+        model_source, clip_source = ["style_lora", 0], ["style_lora", 1]
+
+    graph |= {
         "positive": {
             "class_type": "CLIPTextEncode",
-            "inputs": {"text": positive, "clip": ["loader", 1]},
+            "inputs": {"text": positive, "clip": clip_source},
         },
         "negative": {
             "class_type": "CLIPTextEncode",
-            "inputs": {"text": style.negative_prompt, "clip": ["loader", 1]},
+            "inputs": {"text": style.negative_prompt, "clip": clip_source},
         },
         "sampler": {
             "class_type": "KSampler",
             "inputs": {
                 "seed": int(request.seed), "steps": style.steps, "cfg": style.cfg,
-                "sampler_name": style.sampler, "scheduler": scheduler,
+                "sampler_name": style.sampler,
+                "scheduler": scheduler or style.scheduler,
                 "denoise": 1.0,
-                "model": ["loader", 0],
+                "model": model_source,
                 "positive": ["positive", 0],
                 "negative": ["negative", 0],
                 "latent_image": ["latent", 0],
@@ -294,6 +339,15 @@ def build_workflow(
         }
 
     return graph
+
+
+def apply_preset(style: Any, preset: str) -> Any:
+    """Set the sampler settings a checkpoint or step-distilled LoRA requires."""
+    if preset not in STYLE_PRESETS:
+        raise KeyError(f"unknown preset {preset!r}; try {', '.join(STYLE_PRESETS)}")
+    for field, value in STYLE_PRESETS[preset].items():
+        setattr(style, field, value)
+    return style
 
 
 def resolve_image_backend(

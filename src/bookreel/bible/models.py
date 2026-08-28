@@ -255,6 +255,10 @@ class StyleLock(BaseModel):
         "lowres, oversaturated, plastic skin"
     )
     sampler: str = "dpmpp_2m_sde"
+    # Part of the lock, not a backend detail: a step-distilled LoRA needs its
+    # own scheduler, and the pairing has to be recorded with everything else
+    # that must not vary between shots.
+    scheduler: str = "karras"
     steps: int = Field(default=30, ge=1)
     cfg: float = Field(default=5.5, ge=0.0)
     width: int = 1344
