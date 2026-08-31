@@ -235,6 +235,22 @@ These are load-bearing. Tests assert each one.
 
 ## Next step
 
+Ferris scores **0.031** against his own reference across the finished film —
+the same score two different people get — while Elena manages 0.572 and Marcus
+0.417. His turnaround sheet cohered fine at 0.56, so something between casting
+and rendering loses him specifically. That is a bug, not a limitation, and it is
+worth finding before anything new is added.
+
+After that, in order of value per hour: **Sound** (ambience and a music bed;
+ffmpeg work, no model, no GPU), then **ControlNet depth plates** for the
+location lock (`models/controlnet/` is already empty and waiting).
+
+Real image-to-video is the one open question — Wan/SVD/CogVideoX on 16 GB, when
+SDXL alone already reaches 11 GB of swap, may simply not fit. Test feasibility
+before committing to it.
+
+## Previous next step
+
 Run `runs/v2` again. Speech and the LLM passes are already cached, so they cost
 nothing; casting and keyframes re-run:
 
