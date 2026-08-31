@@ -19,6 +19,7 @@ from ..agents import (
 from ..editor import Editor, FFmpegError, ffmpeg_available
 from ..bible.models import Character, Line, Scene, Shot
 from ..providers.base import IdentityRef, ImageRequest, SpeechRequest, VideoRequest
+from ..hashing import content_hash
 from ..timing import duration_for_frames, emphasis_for, frames_for
 from .gates import (
     ArtifactGate, Candidate, DurationGate, GenParams, IdentityGate, SyncGate, run_gated,
@@ -313,7 +314,7 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
                 subject=shot.id, stage="keyframe", generate=build_candidates,
                 gates=[IdentityGate(face, character.visual.identity_floor if character else 0.55),
                        ArtifactGate()],
-                params=GenParams(seed=abs(hash(shot.id)) % 100000, candidates=studio.candidates),
+                params=GenParams(seed=stable_seed(shot.id), candidates=studio.candidates),
                 policy=studio.policy,
                 context={"character_id": subject_id, "reference": reference},
             )
@@ -483,6 +484,17 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
         "speech": speech, "render_scene": render_scene,
         "sync": sync, "assemble": assemble,
     }
+
+
+def stable_seed(key: str) -> int:
+    """A seed that survives a restart.
+
+    `hash()` is salted per process, so using it here gave every shot a fresh
+    seed on every run. Nothing matched the cache, everything re-rendered, and
+    resuming a long run silently cost as much as starting it over -- the exact
+    failure the checkpointing is meant to prevent.
+    """
+    return int(content_hash(key, strip_volatile=False)[:8], 16) % 100000
 
 
 def _shot_prompt(bible, shot: Shot, character: Character | None) -> str:

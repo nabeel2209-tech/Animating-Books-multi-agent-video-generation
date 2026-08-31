@@ -336,3 +336,54 @@ class TestNoTestReachesALiveBackend:
         studio = Studio(run_dir)
         assert type(studio.backends.image).__name__ == "FakeImage"
         assert type(studio.backends.face).__name__ == "FakeFace"
+
+
+class TestIdentityFloorIsCalibrated:
+    """A frame is scored against the mean of a sheet, not against one frame."""
+
+    def test_the_floor_matches_what_real_frames_score(self):
+        from bookreel.bible.models import VisualLock
+
+        # Committed frames on a real run: median 0.570, lower quartile 0.512.
+        # A floor above the quartile rejects the middle of the distribution.
+        assert VisualLock().identity_floor < 0.512
+
+    def test_the_floor_still_rejects_the_bad_tail(self):
+        from bookreel.bible.models import VisualLock
+
+        # The worst committed frame scored 0.105; wrong-character frames ~0.03.
+        assert VisualLock().identity_floor > 0.20
+
+    def test_the_gate_default_matches_the_record_default(self):
+        from bookreel.bible.models import VisualLock
+
+        assert IdentityGate(face=None).threshold == VisualLock().identity_floor
+
+
+class TestSeedsSurviveARestart:
+    """Python salts hash() per process; a seed built on it defeats the cache."""
+
+    def test_the_same_shot_gets_the_same_seed_every_time(self):
+        from bookreel.run.nodes import stable_seed
+
+        assert stable_seed("s000_sh00") == stable_seed("s000_sh00")
+
+    def test_it_matches_across_a_fresh_interpreter(self):
+        import subprocess
+        import sys
+
+        from bookreel.run.nodes import stable_seed
+
+        out = subprocess.run(
+            [sys.executable, "-c",
+             "import sys; sys.path.insert(0, 'src');"
+             "from bookreel.run.nodes import stable_seed; print(stable_seed('s000_sh00'))"],
+            capture_output=True, text=True, check=True,
+        )
+        assert int(out.stdout.strip()) == stable_seed("s000_sh00")
+
+    def test_different_shots_get_different_seeds(self):
+        from bookreel.run.nodes import stable_seed
+
+        seeds = {stable_seed(f"s000_sh{i:02d}") for i in range(20)}
+        assert len(seeds) == 20

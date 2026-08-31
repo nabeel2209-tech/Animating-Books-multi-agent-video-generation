@@ -74,7 +74,7 @@ class IdentityGate(_BaseGate):
     metric = "face_cosine"
     action = "reseed, raise adapter weight, then reframe wider"
 
-    def __init__(self, face: Any, threshold: float = 0.55) -> None:
+    def __init__(self, face: Any, threshold: float = 0.45) -> None:
         self.face = face
         self.threshold = threshold
 

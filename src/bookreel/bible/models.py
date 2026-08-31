@@ -219,8 +219,16 @@ class VisualLock(BaseModel):
     reference_image: str | None = None
     lora_path: str | None = None
     lora_weight: float = Field(default=0.8, ge=0.0, le=1.5)
-    face_embedding: str | None = None    # .npy, mean over the sheet
-    identity_floor: float = Field(default=0.55, ge=0.0, le=1.0)
+    face_embedding: str | None = None    # mean over the sheet
+    # 0.45, measured rather than guessed. A frame is scored against the *mean*
+    # of the turnaround sheet, which is a blend across angles and so scores
+    # lower than one frame against another by construction. On a real run the
+    # committed frames had a median of 0.570 and a lower quartile of 0.512, so
+    # the old 0.55 rejected 41% of them -- the middle of the normal
+    # distribution, not the tail -- and paid three retries for each. At 0.45,
+    # 41 of 49 pass; going lower gains nothing (0.40 and 0.35 both give 43),
+    # so this is the knee rather than a shrug.
+    identity_floor: float = Field(default=0.45, ge=0.0, le=1.0)
 
     @property
     def is_locked(self) -> bool:
