@@ -331,8 +331,14 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
                     entry = cache.produce(
                         kind="keyframe",
                         deps=bible.deps(shot=_shot, character=character, style=style),
+                        # The prompt itself belongs in the key. It is composed
+                        # in code from several records, so keying on those
+                        # records alone means a change to how prompts are built
+                        # -- adding the location, say -- silently reuses every
+                        # frame rendered under the old wording.
                         params={"seed": seed, "adapter": params.adapter_weight,
-                                "chained": bool(_prev)},
+                                "chained": bool(_prev), "prompt": _prompt,
+                                "conditioned": bool(_ids and _ids[0].reference_image)},
                         ext=".png",
                         build=lambda path, req=request: image.generate(req, path).meta,
                     )

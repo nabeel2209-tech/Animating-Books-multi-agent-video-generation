@@ -563,3 +563,35 @@ class TestTheCanonPromptIsPhysical:
         from bookreel.bible import CharacterCanon
 
         assert "34 years old" in CharacterCanon(age=34).to_prompt()
+
+
+class TestTheCacheKeyCoversThePrompt:
+    """The prompt is composed in code from several records, so keying on the
+    records alone lets a prompt change reuse frames rendered under old wording."""
+
+    def test_changing_the_prompt_changes_the_key(self):
+        from bookreel.cache import AssetCache
+
+        deps = {"shot": "aaa", "character": "bbb", "style": "ccc"}
+        base = dict(seed=1, adapter=0.8, chained=False, conditioned=True)
+        one = AssetCache.key("keyframe", deps, {**base, "prompt": "WS. a harbour"})
+        two = AssetCache.key("keyframe", deps, {**base, "prompt": "WS. a kitchen"})
+        assert one != two
+
+    def test_identical_prompts_still_share_a_key(self):
+        from bookreel.cache import AssetCache
+
+        deps = {"shot": "aaa"}
+        params = dict(seed=1, adapter=0.8, chained=False, conditioned=True,
+                      prompt="WS. a harbour")
+        assert AssetCache.key("keyframe", deps, params) == AssetCache.key(
+            "keyframe", deps, dict(params)
+        )
+
+    def test_conditioning_is_part_of_the_key(self):
+        from bookreel.cache import AssetCache
+
+        deps = {"shot": "aaa"}
+        base = dict(seed=1, adapter=0.8, chained=False, prompt="WS. a harbour")
+        assert AssetCache.key("keyframe", deps, {**base, "conditioned": True}) != \
+               AssetCache.key("keyframe", deps, {**base, "conditioned": False})
