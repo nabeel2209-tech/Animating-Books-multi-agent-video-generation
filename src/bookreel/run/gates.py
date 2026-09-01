@@ -68,15 +68,41 @@ class IdentityGate(_BaseGate):
 
     The face embedding that conditioned the sampler is the same one that scores
     the result, which is what turns consistency from a hope into a measurement.
+
+    The threshold scales with how much of the frame the face fills. Measured
+    across a finished film, identity falls off with face size -- median 0.578
+    where the face covers over a tenth of the frame, 0.450 between a
+    twenty-fifth and a tenth, 0.419 below that. Judging a wide shot by a
+    close-up's standard rejects perfectly good frames, which is exactly what
+    happened to nineteen of Elena's medium-wides.
+
+    Scaling uses the *measured* face area rather than the Director's shot size.
+    Nominal size turned out not to predict it at all: in that same film a
+    nominal wide averaged 7.3% face area and a close-up 9.5%, because the
+    renderer only loosely honours requested framing.
     """
 
     name = "identity"
     metric = "face_cosine"
     action = "reseed, raise adapter weight, then reframe wider"
 
+    # The face area at which the full threshold applies, and how far it may be
+    # relaxed for a small face. The square-root falloff matches the measured
+    # ratio: at 6.6% area, observed scores sat at 0.78 of the large-face
+    # median, and sqrt(0.066/0.10) is 0.81.
+    REFERENCE_AREA = 0.10
+    MIN_SCALE = 0.55
+
     def __init__(self, face: Any, threshold: float = 0.45) -> None:
         self.face = face
         self.threshold = threshold
+
+    def scaled_threshold(self, face_fraction: float) -> float:
+        """The bar this frame should actually clear."""
+        if face_fraction <= 0:
+            return self.threshold
+        scale = min(1.0, max(self.MIN_SCALE, (face_fraction / self.REFERENCE_AREA) ** 0.5))
+        return round(self.threshold * scale, 4)
 
     def evaluate(self, subject: str, candidate: Candidate, context: dict[str, Any]) -> GateReport:
         attempt = context.get("attempt", 1)
@@ -91,8 +117,23 @@ class IdentityGate(_BaseGate):
             # Passing is honest here; claiming a score would not be.
             return self._report(subject, 1.0, attempt)
 
-        value = self.face.similarity(reference, self.face.embed(Path(candidate.path)))
-        return self._report(subject, value, attempt)
+        measure = getattr(self.face, "measure", None)
+        if measure is not None:
+            vector, fraction = measure(Path(candidate.path))
+        else:
+            vector, fraction = self.face.embed(Path(candidate.path)), 0.0
+
+        value = self.face.similarity(reference, vector)
+        report = self._report(subject, value, attempt)
+        if fraction > 0:
+            # Re-decide against the threshold this frame's framing deserves.
+            bar = self.scaled_threshold(fraction)
+            passed = value >= bar
+            return report.model_copy(update={
+                "threshold": bar, "passed": passed,
+                "action": "" if passed else self.action,
+            })
+        return report
 
 
 class ArtifactGate(_BaseGate):

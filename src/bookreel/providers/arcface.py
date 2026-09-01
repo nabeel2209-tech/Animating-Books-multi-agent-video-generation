@@ -66,6 +66,40 @@ class ArcFaceEmbedder:
 
     # -- embedding ---------------------------------------------------------
 
+    def measure(self, image: Path | str) -> tuple[list[float], float]:
+        """The largest face's embedding, and how much of the frame it fills.
+
+        The second number matters: identity scores fall off with face size, so
+        a wide shot cannot be judged against the same threshold as a close-up.
+        Returns an empty embedding and zero area when there is no face.
+        """
+        self.prepare()
+        import cv2
+
+        frame = cv2.imread(str(image))
+        if frame is None:
+            self.missed += 1
+            return [], 0.0
+
+        faces = self._app.get(frame)
+        if not faces:
+            self.missed += 1
+            return [], 0.0
+
+        height, width = frame.shape[:2]
+        area = float(height * width) or 1.0
+        largest = max(faces, key=lambda face: _box_area(face.bbox))
+        fraction = _box_area(largest.bbox) / area
+        if fraction < MIN_FACE_FRACTION:
+            self.missed += 1
+            return [], fraction
+
+        self.detected += 1
+        vector = getattr(largest, "normed_embedding", None)
+        if vector is None:
+            vector = _normalise(list(largest.embedding))
+        return [float(value) for value in vector], fraction
+
     def embed(self, image: Path | str) -> list[float]:
         """The largest face in the frame, or an empty list if there is none.
 

@@ -161,6 +161,31 @@ Both from [h94/IP-Adapter](https://huggingface.co/h94/IP-Adapter). The second is
 not named "CLIP-ViT-H" at the source — it is `models/image_encoder/model.safetensors`,
 renamed on save.
 
+### The identity floor is measured, not chosen
+
+A fixed threshold was wrong three times running: 0.70 against the placeholder
+backend, 0.45 against 1024x576 frames, wrong again at 1344x768 where the whole
+distribution sits ~0.115 lower. Each time it silently became either a rubber
+stamp or a rejection machine.
+
+Two things now derive it instead.
+
+**Per character, from measured separation.** Casting takes the highest score any
+*other* character's rendered frame achieves against this reference, and sits
+just above it. On the test corpus that gives Elena 0.413, Marcus 0.434, Ferris
+0.300 — reproducing by rule the 0.414 that had been measured by hand.
+
+**Per frame, from face size.** Identity falls off with how much of the frame a
+face fills: median 0.578 above a tenth of the frame, 0.450 between a
+twenty-fifth and a tenth, 0.419 below. The gate scales its bar by the square
+root of that ratio, which halved rejections on the finished film (24% to 12%,
+about 1.5 renders per shot down to 1.2).
+
+Scaling uses the **measured** face area, not the Director's shot size. Nominal
+size turned out not to predict it at all — a nominal wide averaged 7.3% face
+area against a close-up's 9.5% — because the renderer only loosely honours
+requested framing. Worth knowing on its own.
+
 ### Why the adapter is not optional
 
 Holding one character across three shots, ArcFace cosine, floor 0.55:

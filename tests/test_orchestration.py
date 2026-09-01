@@ -429,3 +429,56 @@ class TestTheRetryLadderActuallyEscalates:
         assert weights, "no identity-conditioned render happened"
         assert len(set(weights)) > 1, "the ladder never changed the weight"
         assert max(weights) > min(weights)
+
+
+class TestIdentityScalesWithFaceSize:
+    """A wide shot cannot be judged by a close-up's standard."""
+
+    def _gate(self):
+        return IdentityGate(face=None, threshold=0.45)
+
+    def test_a_large_face_gets_the_full_threshold(self):
+        gate = self._gate()
+        assert gate.scaled_threshold(0.20) == gate.threshold
+        assert gate.scaled_threshold(0.10) == gate.threshold
+
+    def test_a_small_face_gets_a_lower_bar(self):
+        gate = self._gate()
+        assert gate.scaled_threshold(0.04) < gate.scaled_threshold(0.10)
+
+    def test_the_bar_never_collapses_to_nothing(self):
+        gate = self._gate()
+        floor = gate.threshold * gate.MIN_SCALE
+        for fraction in (0.02, 0.005, 0.0001):
+            assert gate.scaled_threshold(fraction) >= floor - 1e-6
+
+    def test_it_is_monotonic_in_face_size(self):
+        gate = self._gate()
+        sizes = [0.005, 0.02, 0.04, 0.066, 0.10, 0.20]
+        bars = [gate.scaled_threshold(s) for s in sizes]
+        assert bars == sorted(bars)
+
+    def test_no_measurement_means_the_plain_threshold(self):
+        gate = self._gate()
+        assert gate.scaled_threshold(0.0) == gate.threshold
+
+    def test_a_backend_without_measure_still_works(self, tmp_path):
+        """The placeholder face model has no bounding boxes to offer."""
+        from bookreel.providers.base import IdentityRef, ImageRequest
+        from bookreel.providers.fake import FakeFace, FakeImage
+        from bookreel.bible.models import StyleLock
+        from bookreel.run import Candidate
+
+        out = tmp_path / "f.png"
+        FakeImage().generate(
+            ImageRequest(prompt="x", style=StyleLock(width=192, height=108),
+                         identities=[IdentityRef(character_id="elena")], seed=1),
+            out,
+        )
+        face = FakeFace()
+        assert not hasattr(face, "measure")
+        report = IdentityGate(face, 0.45).evaluate(
+            "sh1", Candidate(path=str(out)),
+            {"character_id": "elena", "reference": face.reference("elena")},
+        )
+        assert report.threshold == 0.45
