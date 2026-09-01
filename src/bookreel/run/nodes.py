@@ -14,7 +14,7 @@ from langgraph.types import interrupt
 
 from ..agents import (
     CastingAgent, CoverageAgent, Director, Librarian, LoreKeeper, Screenwriter,
-    load_embedding,
+    SoundDesigner, load_embedding,
 )
 from ..editor import Editor, FFmpegError, ffmpeg_available
 from ..bible.models import Character, Line, Location, Scene, Shot
@@ -499,8 +499,22 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
             return {"final_cut": str(edl_path), "notices": notices,
                     "charges": [Charge(node="assemble", unit="wall_seconds", amount=0.0)]}
 
+        # Ambience and a drone under the whole film. A story told over silence
+        # reads as a slideshow however good the pictures are.
+        bed = None
         try:
-            report = Editor(bible, studio.cache, studio.run_dir).render()
+            per_scene: dict[str, float] = {}
+            for shot in shots:
+                per_scene[shot.scene_id] = per_scene.get(shot.scene_id, 0.0) + (shot.duration_s or 0.0)
+            designer = SoundDesigner(studio.cache)
+            built = designer.build_bed(bible, per_scene, studio.run_dir / "work" / "bed.wav")
+            bed = Path(built["path"])
+            notices.append(f"sound: bed across {built['scenes']} scenes, {built['seconds']:.0f}s")
+        except Exception as exc:  # noqa: BLE001 -- a silent film still ships
+            notices.append(f"sound: no bed ({type(exc).__name__}: {str(exc)[:80]})")
+
+        try:
+            report = Editor(bible, studio.cache, studio.run_dir).render(bed=bed)
         except FFmpegError as exc:
             notices.append(f"cut failed, edit list kept: {exc}")
             return {"final_cut": str(edl_path), "notices": notices,
@@ -509,6 +523,7 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
         notices.append(
             f"cut: {report.shots} shots in {report.segments} segments "
             f"({report.dissolves} dissolves), {report.duration_s:.1f}s"
+            + (", scored" if report.scored else ", unscored")
         )
         notices.extend(report.warnings[:3])
         return {

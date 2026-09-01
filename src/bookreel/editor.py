@@ -55,6 +55,7 @@ class RenderReport:
     segments: int
     dissolves: int
     subtitles: str | None = None
+    scored: bool = False
     warnings: list[str] = field(default_factory=list)
 
 
@@ -118,7 +119,37 @@ class Editor:
 
     # -- public ------------------------------------------------------------
 
-    def render(self, out_path: Path | str | None = None) -> RenderReport:
+    def mix_bed(self, film: Path, bed: Path, out: Path) -> None:
+        """Lay the ambience and score under the film, ducked beneath speech.
+
+        Sidechain compression keys the bed off the dialogue track, so the bed
+        steps back when someone talks and returns when they stop. Without it a
+        bed at a level you can hear buries the narration, and a bed quiet
+        enough to be safe is not worth having.
+
+        The whole mix is then normalised to -14 LUFS, which is what the design
+        asked for and what streaming platforms expect.
+        """
+        duration = probe_duration(film, self.binary) or 0.0
+        graph = (
+            # Trim or pad the bed to the film, so a rounding difference cannot
+            # leave silence at the end or run past the last shot.
+            f"[1:a]apad,atrim=0:{duration:.3f},asetpts=PTS-STARTPTS[bed];"
+            "[bed][0:a]sidechaincompress="
+            "threshold=0.03:ratio=8:attack=15:release=450:makeup=1[ducked];"
+            "[0:a][ducked]amix=inputs=2:normalize=0:dropout_transition=0,"
+            "loudnorm=I=-14:TP=-1.5:LRA=11[aout]"
+        )
+        _run([
+            self.binary, "-y", "-loglevel", "error",
+            "-i", str(film), "-i", str(bed),
+            "-filter_complex", graph,
+            "-map", "0:v", "-map", "[aout]",
+            "-c:v", "copy", "-c:a", "aac", "-b:a", "160k",
+            "-movflags", "+faststart", str(out),
+        ])
+
+    def render(self, out_path: Path | str | None = None, *, bed: Path | str | None = None) -> RenderReport:
         ok, detail = ffmpeg_available(self.binary)
         if not ok:
             raise FFmpegError(detail)
@@ -146,6 +177,16 @@ class Editor:
         else:
             self._crossfade(joined, [self._duration(group) for group in segments], out_path)
 
+        scored = False
+        if bed and Path(bed).exists():
+            try:
+                scored_path = self.run_dir / "work" / "scored.mp4"
+                self.mix_bed(out_path, Path(bed), scored_path)
+                shutil.move(str(scored_path), out_path)
+                scored = True
+            except FFmpegError as exc:
+                warnings.append(f"bed not mixed, film kept: {exc}")
+
         subtitles = self._subtitles(pieces, lines, out_path.with_suffix(".srt"))
         nominal = round(
             sum(self._duration(group) for group in segments) - self.dissolve_s * dissolves, 3
@@ -159,7 +200,7 @@ class Editor:
         return RenderReport(
             path=str(out_path), duration_s=round(actual if actual is not None else nominal, 3),
             shots=len(shots), segments=len(joined), dissolves=dissolves,
-            subtitles=str(subtitles), warnings=warnings,
+            subtitles=str(subtitles), scored=scored, warnings=warnings,
         )
 
     # -- pieces ------------------------------------------------------------
