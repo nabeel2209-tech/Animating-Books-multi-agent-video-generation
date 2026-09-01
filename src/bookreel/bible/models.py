@@ -214,6 +214,10 @@ class VisualLock(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     reference_sheet: str | None = None   # dir of turnaround images
+    # The sheet's individual frames. Kept because calibrating the identity
+    # floor needs to know what a *rendered* image of someone else scores
+    # against this reference, which reference-to-reference cannot tell you.
+    sheet_images: list[str] = Field(default_factory=list)
     # The single image the adapter conditions on. `face_embedding` scores the
     # result; this steers it.
     reference_image: str | None = None

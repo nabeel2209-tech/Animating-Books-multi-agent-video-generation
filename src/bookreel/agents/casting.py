@@ -118,21 +118,26 @@ class CastingAgent:
         *other* character's reference gets against this one, and sit just above
         it. No guessing, and it re-derives itself whenever casting reruns.
         """
-        refs = {
-            c.id: load_embedding(c.visual.face_embedding)
-            for c in bible.all(Character) if c.visual.face_embedding
-        }
-        if len(refs) < 2:
+        cast = [c for c in bible.all(Character) if c.visual.face_embedding]
+        if len(cast) < 2:
             return {}
+        refs = {c.id: load_embedding(c.visual.face_embedding) for c in cast}
+
+        # What a rendered picture of each character actually embeds as. The
+        # reference is a mean over a sheet, so reference-to-reference sits far
+        # lower than frame-to-reference and would set the floor much too low.
+        rendered: dict[str, list[list[float]]] = {}
+        for c in cast:
+            vectors = [self.face.embed(Path(p)) for p in c.visual.sheet_images]
+            rendered[c.id] = [v for v in vectors if v]
 
         floors: dict[str, float] = {}
         low, high = self.FLOOR_RANGE
         for cid, vector in refs.items():
-            rival = max(
-                _cosine(vector, other_vector)
-                for other_id, other_vector in refs.items()
-                if other_id != cid
-            )
+            others = [v for other, vs in rendered.items() if other != cid for v in vs]
+            if not others:
+                continue
+            rival = max(_cosine(vector, other) for other in others)
             floor = min(high, max(low, rival + self.FLOOR_MARGIN))
             character = bible.get(Character, cid)
             if abs(character.visual.identity_floor - floor) > 1e-6:
@@ -153,6 +158,7 @@ class CastingAgent:
                 continue
             character.visual.reference_sheet = str(Path(result.sheet[0]).parent) if result.sheet else None
             character.visual.reference_image = result.portrait
+            character.visual.sheet_images = list(result.sheet)
             character.visual.face_embedding = result.embedding_path
             bible.put(
                 character, by=self.name,
