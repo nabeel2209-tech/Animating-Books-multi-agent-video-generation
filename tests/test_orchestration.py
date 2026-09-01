@@ -387,3 +387,45 @@ class TestSeedsSurviveARestart:
 
         seeds = {stable_seed(f"s000_sh{i:02d}") for i in range(20)}
         assert len(seeds) == 20
+
+
+class TestTheRetryLadderActuallyEscalates:
+    """Raising the adapter weight must change the render, not just the key."""
+
+    def test_the_mutated_weight_reaches_the_image_request(self, run_dir, monkeypatch):
+        from bookreel.providers.base import ImageRequest
+        from bookreel.run.gates import GenParams
+
+        seen = []
+
+        class Recording:
+            name = "recording"
+
+            def generate(self, request: ImageRequest, out):
+                seen.append(request.identities[0].adapter_weight if request.identities else None)
+                from bookreel.providers.fake import FakeImage
+
+                return FakeImage().generate(request, out)
+
+        studio = Studio(run_dir, candidates=1, model=None, auto_approve=True)
+        studio.backends.image = Recording()
+
+        # Force the *identity* gate to fail: that is the one the ladder
+        # answers by strengthening the adapter. An artifact failure correctly
+        # leaves the weight alone.
+        from bookreel.run import gates
+
+        monkeypatch.setattr(
+            gates.IdentityGate, "evaluate",
+            lambda self, subject, candidate, context: gates.GateReport(
+                gate="identity", subject=subject, metric="face_cosine",
+                value=0.0, threshold=0.45, passed=False, action="reseed",
+            ),
+        )
+        show = Showrunner(studio, thread_id="ladder")
+        show.start(Tier.STORYBOARD)
+
+        weights = [w for w in seen if w is not None]
+        assert weights, "no identity-conditioned render happened"
+        assert len(set(weights)) > 1, "the ladder never changed the weight"
+        assert max(weights) > min(weights)

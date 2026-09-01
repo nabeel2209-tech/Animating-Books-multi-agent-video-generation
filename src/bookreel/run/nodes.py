@@ -257,6 +257,7 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
         charges: list[Charge] = []
         escalations: list[Any] = []
         previous_frame: str | None = None
+        previous_subject: str | None = None
 
         for shot in [s for s in bible.all(Shot) if s.scene_id == scene_id]:
             breach = studio.ledger.breach(budget)
@@ -288,22 +289,42 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
                     appearance=character.canon.to_prompt(),
                 ))
 
+            # Chain from the previous frame only when it shows the same person.
+            # Otherwise the previous face survives the low denoise and this
+            # shot renders as the wrong character -- which is what turned every
+            # Ferris shot into a picture of Elena.
+            chain_from = (
+                previous_frame
+                if shot.continuity and previous_subject == subject_id
+                else None
+            )
+
             def build_candidates(params: GenParams, _shot=shot, _ids=identities,
-                                 _prompt=prompt, _prev=previous_frame) -> list[Candidate]:
+                                 _prompt=prompt, _prev=chain_from) -> list[Candidate]:
                 found = []
+                # Rebuilt per attempt: the retry ladder raises the adapter
+                # weight when identity fails, and that has to reach the request.
+                # Binding the identities once meant the ladder's second rung
+                # only ever changed the cache key -- it looked like escalation
+                # and was a re-roll of the same settings.
+                strengthened = [
+                    ref.model_copy(update={"adapter_weight": params.adapter_weight})
+                    for ref in _ids
+                ]
                 for offset in range(params.candidates):
                     seed = params.seed + offset
                     request = ImageRequest(
-                        prompt=_prompt, style=style, identities=_ids,
+                        prompt=_prompt, style=style, identities=strengthened,
                         depth_source=_shot.location_id,
-                        init_image=_prev if _shot.continuity else None,
+                        init_image=_prev,
                         init_denoise=_shot.continuity.denoise if _shot.continuity else 0.35,
                         seed=seed,
                     )
                     entry = cache.produce(
                         kind="keyframe",
                         deps=bible.deps(shot=_shot, character=character, style=style),
-                        params={"seed": seed, "adapter": params.adapter_weight},
+                        params={"seed": seed, "adapter": params.adapter_weight,
+                                "chained": bool(_prev)},
                         ext=".png",
                         build=lambda path, req=request: image.generate(req, path).meta,
                     )
@@ -314,7 +335,11 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
                 subject=shot.id, stage="keyframe", generate=build_candidates,
                 gates=[IdentityGate(face, character.visual.identity_floor if character else 0.55),
                        ArtifactGate()],
-                params=GenParams(seed=stable_seed(shot.id), candidates=studio.candidates),
+                params=GenParams(
+                    seed=stable_seed(shot.id),
+                    adapter_weight=identities[0].adapter_weight if identities else 0.8,
+                    candidates=studio.candidates,
+                ),
                 policy=studio.policy,
                 context={"character_id": subject_id, "reference": reference},
             )
@@ -332,6 +357,7 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
 
             shot.keyframe_path = outcome.chosen.path
             previous_frame = outcome.chosen.path
+            previous_subject = subject_id
             produced.append(Produced(
                 subject=shot.id, stage="keyframe", path=outcome.chosen.path,
                 cache_key="", meta={"attempts": outcome.attempts},

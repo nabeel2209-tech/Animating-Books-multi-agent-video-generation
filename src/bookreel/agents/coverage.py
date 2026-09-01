@@ -66,6 +66,17 @@ SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
 MAX_BEAT_WORDS = 18
 
 
+def _same_subject(earlier: Shot, later: Shot) -> bool:
+    """Whether two shots are looking at the same person.
+
+    A shot with nobody in it can chain from anything -- there is no face to
+    carry across.
+    """
+    a = earlier.subject_ids[0] if earlier.subject_ids else None
+    b = later.subject_ids[0] if later.subject_ids else None
+    return a is None or b is None or a == b
+
+
 def slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
 
@@ -321,9 +332,13 @@ class CoverageAgent:
                 )
                 clean_single = not clean_single
 
-            # The chain runs within a scene and resets at the cut into it.
-            if shots:
-                shot.continuity = ContinuityLink(from_shot_id=shots[-1].id)
+            # The chain runs within a scene, and resets both at the cut into it
+            # and whenever the subject changes. Chaining a shot of one person
+            # off a frame of another carries the wrong face across at low
+            # denoise: the previous image dominates and the adapter loses.
+            previous = shots[-1] if shots else None
+            if previous and _same_subject(previous, shot):
+                shot.continuity = ContinuityLink(from_shot_id=previous.id)
             shots.append(shot)
 
         return shots

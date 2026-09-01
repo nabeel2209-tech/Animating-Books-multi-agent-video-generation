@@ -415,3 +415,38 @@ class TestABackendFailureDegradesTheRun:
     def test_a_failure_does_not_poison_the_cache(self, bible, cache):
         LoreKeeper(llm=self.Exploding(), cache=cache).run(bible)
         assert len(cache) == 0, "a failed call must leave nothing cached"
+
+
+class TestContinuityChainBreaksOnASubjectChange:
+    """Chaining one person's shot off another's frame carries the wrong face."""
+
+    def _shots(self, bible):
+        return [s for s in bible.all(Shot) if s.scene_id == bible.all(Scene)[0].id]
+
+    def test_consecutive_shots_of_one_person_stay_chained(self, bible):
+        shots = self._shots(bible)
+        chained = [
+            s for s in shots
+            if s.continuity and s.continuity.from_shot_id
+        ]
+        by_id = {s.id: s for s in bible.all(Shot)}
+        for shot in chained:
+            previous = by_id[shot.continuity.from_shot_id]
+            a = previous.subject_ids[0] if previous.subject_ids else None
+            b = shot.subject_ids[0] if shot.subject_ids else None
+            assert a is None or b is None or a == b, (
+                f"{shot.id} chains from {previous.id}, a different character"
+            )
+
+    def test_no_chain_crosses_a_character_boundary_anywhere(self, bible):
+        by_id = {s.id: s for s in bible.all(Shot)}
+        crossings = 0
+        for shot in bible.all(Shot):
+            if not shot.continuity:
+                continue
+            previous = by_id.get(shot.continuity.from_shot_id)
+            if not previous or not previous.subject_ids or not shot.subject_ids:
+                continue
+            if previous.subject_ids[0] != shot.subject_ids[0]:
+                crossings += 1
+        assert crossings == 0
