@@ -67,8 +67,8 @@ class TestCasting:
     def test_casting_is_recorded_as_a_revision(self, bible, agent):
         agent.run(bible)
         entries = bible.history(kind="characters", record_id="elena")
-        assert entries[-1].by == "casting-visual"
-        assert "cohesion" in entries[-1].reason
+        # Casting writes twice: the lock, then the calibrated identity floor.
+        assert any(e.by == "casting-visual" and "cohesion" in e.reason for e in entries)
 
     def test_a_character_with_no_appearance_is_not_cast(self, bible, agent):
         bible.put(Character(id="stranger", name="Stranger"), by="test")
@@ -242,3 +242,47 @@ class TestTheCohesionFloorSeparatesPeople:
         agent = CastingAgent(FakeImage(), FakeFace(), AssetCache(tmp_path / "c"))
         # A real turnaround spans angles; 0.70 rejected two of three characters.
         assert agent.cohesion_floor < 0.60
+
+
+class TestTheFloorCalibratesItself:
+    """A fixed floor is wrong the moment the format or backend changes."""
+
+    def test_the_floor_sits_above_the_best_wrong_match(self, bible, agent):
+        from bookreel.agents import load_embedding
+        from bookreel.agents.casting import _cosine
+
+        agent.run(bible)
+        refs = {
+            c.id: load_embedding(c.visual.face_embedding)
+            for c in bible.all(Character) if c.visual.face_embedding
+        }
+        assert len(refs) >= 2
+        for cid, vector in refs.items():
+            rival = max(_cosine(vector, o) for k, o in refs.items() if k != cid)
+            floor = bible.get(Character, cid).visual.identity_floor
+            assert floor > rival, f"{cid}: floor {floor} does not clear rival {rival}"
+
+    def test_the_floor_stays_in_a_sane_range(self, bible, agent):
+        agent.run(bible)
+        low, high = agent.FLOOR_RANGE
+        for c in bible.all(Character):
+            if c.visual.face_embedding:
+                assert low <= c.visual.identity_floor <= high
+
+    def test_calibration_is_recorded_as_a_revision(self, bible, agent):
+        agent.run(bible)
+        reasons = [e.reason for e in bible.history(kind="characters")]
+        assert any("identity floor" in r for r in reasons)
+
+    def test_a_lone_character_is_left_alone(self, tmp_path, agent):
+        from bookreel.bible import Bible, CharacterCanon
+        from bookreel.agents import Librarian
+
+        store = Bible.create(tmp_path / "solo", title="t", source_path=CORPUS)
+        Librarian().ingest(store)
+        meta = store.meta
+        meta.style.width, meta.style.height = 192, 108
+        store.put(meta, by="test", reason="small")
+        store.put(Character(id="solo", name="Solo",
+                            canon=CharacterCanon(build="tall", hair="dark")), by="t")
+        assert agent.calibrate_floors(store) == {}

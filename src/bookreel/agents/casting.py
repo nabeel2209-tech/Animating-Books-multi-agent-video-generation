@@ -100,6 +100,48 @@ class CastingAgent:
 
     # -- the pass ----------------------------------------------------------
 
+    # How far above the best wrong-character score the floor should sit.
+    FLOOR_MARGIN = 0.03
+    FLOOR_RANGE = (0.30, 0.60)
+
+    def calibrate_floors(self, bible: Bible) -> dict[str, float]:
+        """Set each character's identity floor from measured separation.
+
+        A fixed floor is wrong the moment anything changes. It was calibrated
+        against the placeholder backend, then against 1024x576 frames, and both
+        times it silently became either a rubber stamp or a rejection machine --
+        at 1344x768 a floor of 0.45 rejected 46% of first attempts and tripled
+        the render cost.
+
+        What the floor actually has to do is separate this person from everyone
+        else in the film, and that is measurable: take the highest score any
+        *other* character's reference gets against this one, and sit just above
+        it. No guessing, and it re-derives itself whenever casting reruns.
+        """
+        refs = {
+            c.id: load_embedding(c.visual.face_embedding)
+            for c in bible.all(Character) if c.visual.face_embedding
+        }
+        if len(refs) < 2:
+            return {}
+
+        floors: dict[str, float] = {}
+        low, high = self.FLOOR_RANGE
+        for cid, vector in refs.items():
+            rival = max(
+                _cosine(vector, other_vector)
+                for other_id, other_vector in refs.items()
+                if other_id != cid
+            )
+            floor = min(high, max(low, rival + self.FLOOR_MARGIN))
+            character = bible.get(Character, cid)
+            if abs(character.visual.identity_floor - floor) > 1e-6:
+                character.visual.identity_floor = round(floor, 3)
+                bible.put(character, by=self.name,
+                          reason=f"identity floor set from measured separation ({floor:.3f})")
+            floors[cid] = round(floor, 3)
+        return floors
+
     def run(self, bible: Bible, *, force: bool = False) -> dict[str, Any]:
         results: list[CastingResult] = []
         for character in bible.all(Character):
@@ -117,10 +159,12 @@ class CastingAgent:
                 reason=f"identity locked, sheet cohesion {result.cohesion:.2f}",
             )
 
+        floors = self.calibrate_floors(bible)
         return {
             "cast": [r.character_id for r in results if r.passed],
             "rejected": [f"{r.character_id}: {r.note}" for r in results if not r.passed],
             "images": sum(len(r.sheet) for r in results),
+            "floors": floors,
         }
 
     def cast(self, bible: Bible, character: Character) -> CastingResult:
