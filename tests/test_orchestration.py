@@ -482,3 +482,84 @@ class TestIdentityScalesWithFaceSize:
             {"character_id": "elena", "reference": face.reference("elena")},
         )
         assert report.threshold == 0.45
+
+
+class TestPromptsDescribeAPlace:
+    """Every establishing wide rendered as a portrait because no prompt ever
+    mentioned where the scene was."""
+
+    def _bible(self, run_dir):
+        from bookreel.agents import CoverageAgent, Librarian
+        from bookreel.bible import Bible, Location, Scene
+
+        b = Bible(run_dir / "bible")
+        Librarian().ingest(b)
+        CoverageAgent().run(b)
+        b.put(Location(id="harbour", name="the harbour",
+                       description="net sheds and a stone mole"), by="t")
+        for scene in b.all(Scene):
+            scene.location_id = "harbour"
+            scene.time_of_day, scene.mood = "evening", "damp"
+            b.put(scene, by="t")
+        for shot in b.all(Shot):
+            shot.location_id = "harbour"
+            b.put(shot, by="t")
+        return b
+
+    def _prompt(self, b, size):
+        from bookreel.bible import Character, ShotSize
+        from bookreel.run.nodes import _shot_prompt
+
+        shot = b.all(Shot)[0]
+        shot.size = ShotSize(size)
+        character = b.find(Character, shot.subject_ids[0]) if shot.subject_ids else None
+        return _shot_prompt(b, shot, character)
+
+    def test_the_location_reaches_the_prompt(self, run_dir):
+        b = self._bible(run_dir)
+        assert "the harbour" in self._prompt(b, "ws")
+        assert "net sheds" in self._prompt(b, "ws")
+
+    def test_a_wide_leads_with_the_place(self, run_dir):
+        b = self._bible(run_dir)
+        prompt = self._prompt(b, "ws")
+        assert prompt.index("harbour") < prompt.index("figure in the frame")
+
+    def test_a_close_shot_leads_with_the_person(self, run_dir):
+        from bookreel.bible import Character
+
+        b = self._bible(run_dir)
+        prompt = self._prompt(b, "cu")
+        name = b.find(Character, b.all(Shot)[0].subject_ids[0]).name
+        assert prompt.index(name) < prompt.index("harbour")
+
+    def test_time_and_mood_travel_with_the_place(self, run_dir):
+        b = self._bible(run_dir)
+        prompt = self._prompt(b, "ws")
+        assert "evening" in prompt and "damp" in prompt
+
+
+class TestTheCanonPromptIsPhysical:
+    def test_bearing_is_excluded(self):
+        from bookreel.bible import CharacterCanon
+
+        canon = CharacterCanon(
+            build="tall", hair="black",
+            bearing="walked the mole without a light of her own",
+        )
+        out = canon.to_prompt()
+        assert "tall" in out and "black" in out
+        assert "walked the mole" not in out
+
+    def test_it_is_length_bounded(self):
+        from bookreel.bible import CharacterCanon
+
+        canon = CharacterCanon(
+            build="x" * 90, hair="y" * 90, eyes="z" * 90, marks="w" * 90,
+        )
+        assert len(canon.to_prompt(limit=140)) <= 140
+
+    def test_age_reads_as_an_age(self):
+        from bookreel.bible import CharacterCanon
+
+        assert "34 years old" in CharacterCanon(age=34).to_prompt()

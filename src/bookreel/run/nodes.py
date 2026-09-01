@@ -17,7 +17,7 @@ from ..agents import (
     load_embedding,
 )
 from ..editor import Editor, FFmpegError, ffmpeg_available
-from ..bible.models import Character, Line, Scene, Shot
+from ..bible.models import Character, Line, Location, Scene, Shot
 from ..providers.base import IdentityRef, ImageRequest, SpeechRequest, VideoRequest
 from ..hashing import content_hash
 from ..timing import duration_for_frames, emphasis_for, frames_for
@@ -278,6 +278,14 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
                 except (OSError, ValueError, KeyError):
                     reference = None
 
+            # A face covering three percent of the frame has no identity to
+            # be consistent with, and conditioning on a face crop drags the
+            # reference's framing and its plain backdrop into the shot -- which
+            # is what turned establishing wides into portraits.
+            place_led = shot.size.face_fraction < PLACE_LED_BELOW
+            if place_led:
+                reference = None
+
             identities = []
             if character:
                 identities.append(IdentityRef(
@@ -285,7 +293,7 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
                     lora_path=character.visual.lora_path,
                     lora_weight=character.visual.lora_weight,
                     face_embedding=character.visual.face_embedding,
-                    reference_image=character.visual.reference_image,
+                    reference_image=None if place_led else character.visual.reference_image,
                     appearance=character.canon.to_prompt(),
                 ))
 
@@ -523,14 +531,53 @@ def stable_seed(key: str) -> int:
     return int(content_hash(key, strip_volatile=False)[:8], 16) % 100000
 
 
+# Below this share of frame, a shot is about a place rather than a person, so
+# the location leads the prompt and the subject is described briefly.
+PLACE_LED_BELOW = 0.12
+
+
 def _shot_prompt(bible, shot: Shot, character: Character | None) -> str:
-    """Compose the shot prompt. Style is never written here -- it is locked."""
-    parts = [f"{shot.size.value.upper()}, {shot.angle.value} angle"]
-    if shot.composition:
-        parts.append(shot.composition)
+    """Compose the shot prompt. Style is never written here -- it is locked.
+
+    Order matters: a diffusion model weights the front of a prompt most, so a
+    wide shot leads with its location and a close shot leads with its subject.
+    Before this, no prompt mentioned the location at all -- the Lore Keeper's
+    five named settings sat unused in the bible while every establishing wide
+    rendered as a portrait on a plain wall.
+    """
+    frame = [f"{shot.size.value.upper()}, {shot.angle.value} angle"]
+
+    place = None
+    if shot.location_id:
+        location = bible.find(Location, shot.location_id)
+        if location:
+            place = location.name
+            if location.description:
+                place = f"{place} -- {location.description}"
+
+    scene = bible.find(Scene, shot.scene_id)
+    when = ", ".join(
+        part for part in ((scene.time_of_day if scene else None),
+                          (scene.mood if scene else None)) if part
+    )
+
+    subject = None
     if character:
         appearance = character.canon.to_prompt()
-        parts.append(f"{character.name}" + (f" ({appearance})" if appearance else ""))
+        place_led = shot.size.face_fraction < PLACE_LED_BELOW
+        if place_led:
+            # A figure in a landscape, not a portrait with scenery behind it.
+            subject = f"{character.name}, a small figure in the frame"
+        else:
+            subject = character.name + (f" ({appearance})" if appearance else "")
+
+    ordered = (
+        [place, when, subject] if (place and shot.size.face_fraction < PLACE_LED_BELOW)
+        else [subject, place, when]
+    )
+    parts = frame + [p for p in ordered if p]
+    if shot.composition:
+        parts.append(shot.composition)
     if shot.action:
         parts.append(shot.action)
     return ". ".join(parts)

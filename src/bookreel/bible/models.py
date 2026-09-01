@@ -303,13 +303,32 @@ class CharacterCanon(BaseModel):
     costume_default: str | None = None
     bearing: str | None = None
 
-    def to_prompt(self) -> str:
-        ordered = [
-            f"{self.age} years old" if self.age else None,
-            self.gender_presentation, self.build, self.hair, self.eyes,
-            self.skin, self.marks, self.costume_default, self.bearing,
-        ]
-        return ", ".join(part for part in ordered if part)
+    # What a renderer can actually draw. `bearing` is excluded on purpose: it
+    # is where an extraction puts things a person *does* rather than how they
+    # look, and those phrases ("walked the mole without a light of her own",
+    # "watched the beam go out and come back") end up in every prompt, crowding
+    # out the scene and pulling every frame toward a portrait.
+    VISUAL_FIELDS: ClassVar[tuple[str, ...]] = (
+        "age", "gender_presentation", "build", "hair", "eyes", "skin",
+        "marks", "costume_default",
+    )
+
+    def to_prompt(self, limit: int = 140) -> str:
+        """A short physical description. Long ones swamp the rest of the prompt."""
+        parts = []
+        for field in self.VISUAL_FIELDS:
+            value = getattr(self, field, None)
+            if not value:
+                continue
+            parts.append(f"{value} years old" if field == "age" else str(value))
+
+        out = ""
+        for part in parts:
+            candidate = f"{out}, {part}" if out else part
+            if len(candidate) > limit:
+                break
+            out = candidate
+        return out
 
 
 class Character(Record):
