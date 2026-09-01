@@ -405,6 +405,32 @@ def has_identity_conditioning(backend: Any) -> bool:
     return bool(getattr(backend, "ipadapter", None) and getattr(backend, "clip_vision", None))
 
 
+# The aspect ratios SDXL was trained on. Rendering off-bucket makes it repeat
+# the subject -- two heads side by side in a close-up -- which no amount of
+# prompting or identity conditioning fixes.
+SDXL_BUCKETS: tuple[tuple[int, int], ...] = (
+    (1024, 1024), (1152, 896), (896, 1152), (1216, 832), (832, 1216),
+    (1344, 768), (768, 1344), (1536, 640), (640, 1536),
+)
+
+
+def nearest_bucket(width: int, height: int) -> tuple[int, int]:
+    """The trained resolution closest in aspect ratio to what was asked for."""
+    wanted = width / height
+    return min(SDXL_BUCKETS, key=lambda wh: abs(wh[0] / wh[1] - wanted))
+
+
+def check_bucket(width: int, height: int) -> str | None:
+    """Warn when a size will make SDXL duplicate the subject."""
+    if (width, height) in SDXL_BUCKETS:
+        return None
+    w, h = nearest_bucket(width, height)
+    return (
+        f"{width}x{height} is not an SDXL training bucket, which makes it "
+        f"duplicate subjects in close shots. Nearest trained size: {w}x{h}."
+    )
+
+
 def apply_preset(style: Any, preset: str) -> Any:
     """Set the sampler settings a checkpoint or step-distilled LoRA requires."""
     if preset not in STYLE_PRESETS:

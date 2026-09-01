@@ -380,3 +380,33 @@ class TestIdentityConditioning:
         assert not has_identity_conditioning(
             ComfyUIBackend(ipadapter=None, clip_vision=None)
         )
+
+
+class TestSDXLBuckets:
+    """Off-bucket sizes make SDXL repeat the subject; that must not be silent."""
+
+    def test_a_trained_size_passes(self):
+        from bookreel.providers.comfy import check_bucket
+
+        assert check_bucket(1344, 768) is None
+        assert check_bucket(1024, 1024) is None
+
+    def test_an_off_bucket_size_warns_and_names_the_nearest(self):
+        from bookreel.providers.comfy import check_bucket
+
+        warning = check_bucket(1024, 576)
+        assert warning and "1344x768" in warning
+        assert "duplicate" in warning
+
+    def test_the_nearest_bucket_matches_aspect(self):
+        from bookreel.providers.comfy import nearest_bucket
+
+        assert nearest_bucket(1920, 1080) == (1344, 768)
+        assert nearest_bucket(1000, 1000) == (1024, 1024)
+
+    def test_the_style_default_is_already_a_bucket(self):
+        from bookreel.bible.models import StyleLock
+        from bookreel.providers.comfy import check_bucket
+
+        style = StyleLock()
+        assert check_bucket(style.width, style.height) is None

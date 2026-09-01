@@ -15,7 +15,7 @@ from .bible import Bible, Character, Line, Location, Scene, Shot
 from .cache import AssetCache
 from .editor import Editor, FFmpegError, ffmpeg_available
 from .providers.comfy import (
-    DEFAULT_CHECKPOINT, STYLE_PRESETS, ComfyUIBackend, apply_preset,
+    DEFAULT_CHECKPOINT, STYLE_PRESETS, ComfyUIBackend, apply_preset, check_bucket,
 )
 from .providers.ollama import DEFAULT_MODEL, OllamaLLM
 from .run import Budget, Showrunner, Studio, Tier
@@ -251,6 +251,9 @@ def cmd_style(args: argparse.Namespace) -> int:
             print(f"--size wants WIDTHxHEIGHT, got {args.size!r}", file=sys.stderr)
             return 1
         meta.style.width, meta.style.height = width, height
+        warning = check_bucket(width, height)
+        if warning:
+            print(f"\n  warning: {warning}", file=sys.stderr)
 
     bible.put(meta, by="human", reason=f"style lock set ({args.preset or 'manual'})")
     style = bible.meta.style
