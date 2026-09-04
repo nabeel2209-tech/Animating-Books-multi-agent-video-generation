@@ -595,3 +595,53 @@ class TestTheCacheKeyCoversThePrompt:
         base = dict(seed=1, adapter=0.8, chained=False, prompt="WS. a harbour")
         assert AssetCache.key("keyframe", deps, {**base, "conditioned": True}) != \
                AssetCache.key("keyframe", deps, {**base, "conditioned": False})
+
+
+class TestRenderingIsGroupedByConfiguration:
+    """Per-scene fan-out made the renderer reload 2.4 GB of models 25 times."""
+
+    def test_the_graph_fans_out_by_configuration(self, run_dir):
+        from bookreel.run.graph import _fan_out_batches
+
+        sends = _fan_out_batches({"scene_ids": ["s000", "s001"], "tier": "final"})
+        assert [s.node for s in sends] == ["render_batch", "render_batch"]
+        assert {s.arg["group"] for s in sends} == {"conditioned", "plain"}
+
+    def test_it_does_not_scale_with_scene_count(self, run_dir):
+        from bookreel.run.graph import _fan_out_batches
+
+        many = _fan_out_batches({"scene_ids": [f"s{i:03d}" for i in range(40)]})
+        assert len(many) == 2, "branches are per configuration, not per scene"
+
+    def test_no_scenes_means_no_branches(self):
+        from bookreel.run.graph import _fan_out_batches
+
+        assert _fan_out_batches({"scene_ids": []}) == "collect"
+
+    def test_a_full_run_still_renders_every_shot(self, run_dir):
+        show = _show(run_dir)
+        show.start(Tier.STORYBOARD)
+        result = show.approve()
+
+        bible = Bible(run_dir / "bible")
+        shots = bible.all(Shot)
+        assert result.finished
+        assert all(s.keyframe_path for s in shots), "grouping must not drop shots"
+
+
+class TestChainsRespectFraming:
+    """A chain across a framing change drags a wide composition into a close-up."""
+
+    def test_same_framing_chains(self):
+        from bookreel.bible import ShotSize
+        from bookreel.run.nodes import PLACE_LED_BELOW
+
+        close, closer = ShotSize.MEDIUM_CLOSE, ShotSize.CLOSE
+        assert (close.face_fraction >= PLACE_LED_BELOW) == (closer.face_fraction >= PLACE_LED_BELOW)
+
+    def test_wide_to_close_is_a_framing_change(self):
+        from bookreel.bible import ShotSize
+        from bookreel.run.nodes import PLACE_LED_BELOW
+
+        wide, close = ShotSize.WIDE, ShotSize.MEDIUM_CLOSE
+        assert (wide.face_fraction >= PLACE_LED_BELOW) != (close.face_fraction >= PLACE_LED_BELOW)

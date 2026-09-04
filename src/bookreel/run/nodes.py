@@ -238,14 +238,27 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
 
     # -- 03 render: fan out per scene --------------------------------------
 
-    def render_scene(payload: dict) -> dict:  # noqa: C901
-        """Render one scene's shots in order.
+    def _needs_identity(shot: Shot, character: Character | None) -> bool:
+        """Whether this shot is conditioned on a face."""
+        return bool(
+            character
+            and character.visual.reference_image
+            and shot.size.face_fraction >= PLACE_LED_BELOW
+        )
 
-        Scenes run in parallel; shots inside a scene run in sequence, because
-        the continuity chain links each first frame to the previous last frame
-        and that chain is only meaningful in order.
+    def render_batch(payload: dict) -> dict:  # noqa: C901
+        """Render every shot sharing one backend configuration.
+
+        Shots used to fan out per scene, seven branches at a time, which fed
+        ComfyUI a round-robin of frames that alternately did and did not need
+        the identity adapter. Each switch evicts and reloads CLIP-ViT-H and the
+        adapter -- 2.4 GB -- and a 67-shot film made 25 of them. Two branches,
+        each internally ordered, make one.
+
+        Within a batch shots keep scene and shot order, so a chain still
+        resolves before the shot that needs it.
         """
-        scene_id = payload["scene_id"]
+        group = payload["group"]
         tier = Tier(payload.get("tier", Tier.STORYBOARD.value))
         budget = payload.get("budget") or Budget()
         bible, cache = studio.bible, studio.cache
@@ -256,16 +269,24 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
         reports: list[Any] = []
         charges: list[Charge] = []
         escalations: list[Any] = []
-        previous_frame: str | None = None
-        previous_subject: str | None = None
+        def wanted(shot: Shot) -> bool:
+            subject = shot.subject_ids[0] if shot.subject_ids else None
+            person = bible.find(Character, subject) if subject else None
+            return _needs_identity(shot, person) == (group == "conditioned")
 
-        for shot in [s for s in bible.all(Shot) if s.scene_id == scene_id]:
+        batch = sorted(
+            (s for s in bible.all(Shot) if wanted(s)),
+            key=lambda s: (s.scene_id, s.index),
+        )
+        rendered: dict[str, Shot] = {s.id: s for s in bible.all(Shot)}
+
+        for shot in batch:
             breach = studio.ledger.breach(budget)
             if breach:
                 return {
                     "produced": produced, "reports": reports, "charges": charges,
                     "escalations": escalations,
-                    "notices": [f"{scene_id}: stopped mid-scene, {breach}"],
+                    "notices": [f"{group}: stopped mid-batch, {breach}"],
                 }
             subject_id = shot.subject_ids[0] if shot.subject_ids else None
             character = bible.find(Character, subject_id) if subject_id else None
@@ -282,7 +303,7 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
             # be consistent with, and conditioning on a face crop drags the
             # reference's framing and its plain backdrop into the shot -- which
             # is what turned establishing wides into portraits.
-            place_led = shot.size.face_fraction < PLACE_LED_BELOW
+            place_led = not _needs_identity(shot, character)
             if place_led:
                 reference = None
 
@@ -297,15 +318,24 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
                     appearance=character.canon.to_prompt(),
                 ))
 
-            # Chain from the previous frame only when it shows the same person.
-            # Otherwise the previous face survives the low denoise and this
-            # shot renders as the wrong character -- which is what turned every
-            # Ferris shot into a picture of Elena.
-            chain_from = (
-                previous_frame
-                if shot.continuity and previous_subject == subject_id
-                else None
-            )
+            # Chain from the previous frame only when it shows the same person
+            # *and* was framed alike. A different person survives the low
+            # denoise and renders as the wrong character; a different framing
+            # drags a wide composition into a close-up, and every chain that
+            # crossed that boundary in the last film went wide-to-close or
+            # close-to-wide.
+            chain_from = None
+            if shot.continuity:
+                earlier = rendered.get(shot.continuity.from_shot_id)
+                if earlier and earlier.keyframe_path:
+                    earlier_subject = earlier.subject_ids[0] if earlier.subject_ids else None
+                    same_person = earlier_subject == subject_id
+                    same_framing = (
+                        (earlier.size.face_fraction >= PLACE_LED_BELOW)
+                        == (shot.size.face_fraction >= PLACE_LED_BELOW)
+                    )
+                    if same_person and same_framing:
+                        chain_from = earlier.keyframe_path
 
             def build_candidates(params: GenParams, _shot=shot, _ids=identities,
                                  _prompt=prompt, _prev=chain_from) -> list[Candidate]:
@@ -370,8 +400,7 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
                 continue
 
             shot.keyframe_path = outcome.chosen.path
-            previous_frame = outcome.chosen.path
-            previous_subject = subject_id
+            rendered[shot.id] = shot
             produced.append(Produced(
                 subject=shot.id, stage="keyframe", path=outcome.chosen.path,
                 cache_key="", meta={"attempts": outcome.attempts},
@@ -536,7 +565,7 @@ def make_nodes(studio: Studio) -> dict[str, Any]:
         "ingest": ingest, "plan": plan, "refine": refine, "cast": cast,
         "cast_visual": cast_visual,
         "gate_story": gate_story, "gate_pacing": gate_pacing,
-        "speech": speech, "render_scene": render_scene,
+        "speech": speech, "render_batch": render_batch,
         "sync": sync, "assemble": assemble,
     }
 

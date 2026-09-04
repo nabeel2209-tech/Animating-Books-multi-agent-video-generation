@@ -47,8 +47,8 @@ def build_graph(studio: Studio, *, checkpointer: Any | None = None):
     graph.add_edge("cast_visual", "gate_story")
 
     graph.add_conditional_edges("gate_story", _after_story, ["speech", END])
-    graph.add_conditional_edges("speech", _fan_out_scenes, ["render_scene", "collect"])
-    graph.add_edge("render_scene", "collect")
+    graph.add_conditional_edges("speech", _fan_out_batches, ["render_batch", "collect"])
+    graph.add_edge("render_batch", "collect")
     graph.add_conditional_edges("collect", _after_render, ["gate_pacing", END])
     graph.add_conditional_edges("gate_pacing", _after_pacing, ["sync", END])
     graph.add_edge("sync", "assemble")
@@ -90,16 +90,20 @@ def _after_story(state: RunState) -> str:
     return END if state.get("halted") else "speech"
 
 
-def _fan_out_scenes(state: RunState) -> list[Send] | str:
-    """One branch per scene. Shots inside a branch stay in order."""
-    scene_ids = state.get("scene_ids") or []
-    if not scene_ids:
+def _fan_out_batches(state: RunState) -> list[Send] | str:
+    """One branch per backend configuration, not one per scene.
+
+    Per-scene fan-out fed the renderer a round-robin of frames that alternately
+    did and did not need the identity adapter, and each switch reloaded 2.4 GB
+    of models. Grouping by configuration turns 25 switches into one.
+    """
+    if not (state.get("scene_ids") or []):
         return "collect"
     tier = state.get("tier", Tier.STORYBOARD.value)
     budget = state.get("budget") or Budget()
     return [
-        Send("render_scene", {"scene_id": scene_id, "tier": tier, "budget": budget})
-        for scene_id in scene_ids
+        Send("render_batch", {"group": group, "tier": tier, "budget": budget})
+        for group in ("conditioned", "plain")
     ]
 
 
