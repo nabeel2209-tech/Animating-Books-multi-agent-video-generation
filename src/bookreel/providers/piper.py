@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from ..bible.models import WordTiming
+from ..hashing import content_hash
 from .base import SpeechRequest, SpeechResult
 
 DEFAULT_VOICES_DIR = Path.home() / ".local" / "share" / "piper-voices"
@@ -109,8 +110,14 @@ class PiperSpeech:
         # An id that is not in this bank would otherwise silently become the
         # narrator, and two characters would share a voice without anyone
         # noticing. Spread unknown ids deterministically across the bank.
+        #
+        # Deterministically means across processes, so this cannot use `hash()`:
+        # Python salts it per process, which would have given such a character a
+        # different voice on every restart -- a casting decision that silently
+        # changes between runs of the same film.
         ordered = sorted(speakers)
-        return self.cast_model, speakers[ordered[hash(name) % len(ordered)]]
+        index = int(content_hash(name, strip_volatile=False)[:8], 16) % len(ordered)
+        return self.cast_model, speakers[ordered[index]]
 
     def voices(self) -> list[str]:
         self._load(self.cast_model)

@@ -27,6 +27,7 @@ from PIL.PngImagePlugin import PngInfo
 from pydantic import BaseModel
 
 from ..bible.models import WordTiming
+from ..hashing import content_hash
 from ..timing import count_syllables, estimate_duration, frames_for
 from .base import (
     ImageRequest, ImageResult, SpeechRequest, SpeechResult, VideoRequest, VideoResult,
@@ -94,7 +95,11 @@ class FakeSpeech:
         )
         frames = int(duration * SAMPLE_RATE)
         # A quiet formant-ish tone, so the file is inspectable rather than empty.
-        base = 110 + (hash(request.voice_id) % 7) * 18
+        # Keyed on a content hash rather than `hash()`, which Python salts per
+        # process: that made this backend write byte-different WAVs for
+        # identical input, so one cache key held differing bytes across runs.
+        tone = int(content_hash(request.voice_id, strip_volatile=False)[:8], 16)
+        base = 110 + (tone % 7) * 18
         samples = bytearray()
         for index in range(frames):
             t = index / SAMPLE_RATE

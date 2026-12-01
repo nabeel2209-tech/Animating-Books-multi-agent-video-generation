@@ -1,3 +1,6 @@
+import os
+import subprocess
+import sys
 import wave
 from pathlib import Path
 
@@ -13,6 +16,7 @@ from bookreel.providers.fake import (
     FakeFace, FakeImage, FakeLipSync, FakeSpeech, FakeVideo, ProportionalAligner,
     ScriptedLLM, local_backends,
 )
+from bookreel.providers.piper import PiperSpeech
 from bookreel.timing import frames_for
 
 STYLE = StyleLock(width=512, height=288)
@@ -194,3 +198,90 @@ class TestScriptedLLM:
     def test_unscripted_prompt_fails_loudly(self):
         with pytest.raises(LookupError, match="no answer"):
             ScriptedLLM().complete(system="", user="anything")
+
+
+# A script that exercises both paths that once used `hash()`, printing one line
+# per path. Run under two different hash seeds, the two outputs must match.
+_DETERMINISM_PROBE = """
+import hashlib, pathlib, sys, tempfile
+from bookreel.providers.base import SpeechRequest
+from bookreel.providers.fake import FakeSpeech
+from bookreel.providers.piper import PiperSpeech
+
+# Prime the caches the way a successful voice load leaves them, so resolve()
+# can be reached without the onnx files or the piper package.
+synth = PiperSpeech()
+synth._voices[synth.cast_model] = object()
+synth._speaker_maps[synth.cast_model] = {"p%d" % (225 + i): i for i in range(109)}
+print("piper", synth.resolve("vctk_p999")[1])
+
+out = pathlib.Path(tempfile.mkdtemp()) / "probe.wav"
+FakeSpeech().speak(SpeechRequest(text="The same line, every run.", voice_id="vctk_p226"), out)
+print("fake", hashlib.sha256(out.read_bytes()).hexdigest())
+"""
+
+
+def _probe_under_hash_seed(seed: str) -> dict[str, str]:
+    """Run the probe in a fresh interpreter with PYTHONHASHSEED set to `seed`."""
+    import bookreel
+
+    env = {
+        **os.environ,
+        "PYTHONHASHSEED": seed,
+        # The suite reaches `bookreel` through pytest's `pythonpath`, which a
+        # subprocess does not inherit.
+        "PYTHONPATH": os.pathsep.join(
+            [str(Path(bookreel.__file__).parent.parent), os.environ.get("PYTHONPATH", "")]
+        ),
+    }
+    done = subprocess.run(
+        [sys.executable, "-c", _DETERMINISM_PROBE],
+        capture_output=True, text=True, env=env,
+    )
+    assert done.returncode == 0, f"probe failed under PYTHONHASHSEED={seed}:\n{done.stderr}"
+    return dict(line.split(" ", 1) for line in done.stdout.strip().splitlines())
+
+
+@pytest.fixture(scope="module")
+def probes():
+    return {seed: _probe_under_hash_seed(seed) for seed in ("1", "2")}
+
+
+class TestCrossProcessDeterminism:
+    """Nothing a character's voice depends on may be salted per process.
+
+    Both assertions below once failed. A single-process check cannot catch
+    this class of bug -- `hash()` is stable *within* a run -- so these compare
+    two interpreters started with different PYTHONHASHSEED values.
+    """
+
+    def test_out_of_bank_voice_id_resolves_to_the_same_speaker(self, probes):
+        assert probes["1"]["piper"] == probes["2"]["piper"]
+
+    def test_fake_speech_writes_identical_bytes(self, probes):
+        assert probes["1"]["fake"] == probes["2"]["fake"]
+
+
+class TestUnknownVoiceFallback:
+    """The fallback's purpose: an unknown id must not collapse to the narrator."""
+
+    def _bank(self):
+        synth = PiperSpeech()
+        synth._voices[synth.cast_model] = object()
+        synth._speaker_maps[synth.cast_model] = {f"p{225 + i}": i for i in range(109)}
+        return synth
+
+    def test_unknown_id_lands_in_the_cast_bank_not_the_narrator(self):
+        synth = self._bank()
+        model, speaker = synth.resolve("vctk_p999")
+        assert model == synth.cast_model
+        assert speaker in synth._speaker_maps[synth.cast_model].values()
+
+    def test_unknown_ids_are_spread_rather_than_sharing_one_voice(self):
+        synth = self._bank()
+        resolved = {synth.resolve(f"vctk_p{900 + n}")[1] for n in range(20)}
+        assert len(resolved) > 10
+
+    def test_resolution_is_repeatable_within_a_process(self):
+        synth = self._bank()
+        assert synth.resolve("vctk_p999") == synth.resolve("vctk_p999")
